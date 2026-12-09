@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -153,8 +154,9 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 }
 
 // runConnection runs a single connection lifecycle. It returns:
-//   - nil if stdin reached EOF (clean shutdown)
-//   - an error if the daemon disconnected or the connection failed
+//   - nil if stdin reached EOF and the reader had not already failed (clean shutdown)
+//   - an error if the daemon disconnected or the connection failed; a write
+//     failure is joined with any concurrent reader failure
 //   - pending: any message consumed from lines but not successfully written
 func runConnection(
 	ctx context.Context,
@@ -261,9 +263,9 @@ func runConnection(
 			default:
 			}
 			connCancel()
-			<-readerDone
+			werr := fmt.Errorf("writing replayed initialize: %w", err)
 			logger.Info("Handshake replay finished", "outcome", "failure")
-			return pending, fmt.Errorf("writing replayed initialize: %w", err)
+			return pending, errors.Join(werr, <-readerDone)
 		}
 		if hs.initialized != nil {
 			if err := conn.Write(connCtx, websocket.MessageText, hs.initialized); err != nil {
@@ -272,9 +274,9 @@ func runConnection(
 				default:
 				}
 				connCancel()
-				<-readerDone
+				werr := fmt.Errorf("writing replayed initialized: %w", err)
 				logger.Info("Handshake replay finished", "outcome", "failure")
-				return pending, fmt.Errorf("writing replayed initialized: %w", err)
+				return pending, errors.Join(werr, <-readerDone)
 			}
 		}
 		logger.Info("Handshake replay finished", "outcome", "success")
@@ -286,8 +288,8 @@ func runConnection(
 		logger.Debug("retrying pending message", "size", len(pending))
 		if err := conn.Write(connCtx, websocket.MessageText, pending); err != nil {
 			connCancel()
-			<-readerDone
-			return pending, fmt.Errorf("writing pending to daemon: %w", err)
+			werr := fmt.Errorf("writing pending to daemon: %w", err)
+			return pending, errors.Join(werr, <-readerDone)
 		}
 		hs.sniff(pending)
 	}
@@ -300,26 +302,30 @@ func runConnection(
 				// Cancel conn context to unblock the reader goroutine,
 				// then wait for it to exit.
 				connCancel()
-				<-readerDone
+				// A reader that failed before the cancel (daemon read or
+				// stdout write) is not a clean shutdown, so its error is
+				// returned, as the connCtx.Done branch below does; Run then
+				// logs it and reconnects, and the closed channel ends the
+				// next connection cleanly. After the cancel the reader
+				// reports nil, so a plain EOF still returns nil.
+				rerr := <-readerDone
 				// Drain stdin error if present. On clean EOF, nothing
 				// was sent to stdinDone so the default branch fires.
 				// On scanner error, the send happens-before close(lines),
 				// so the buffered value is guaranteed visible here.
+				var serr error
 				select {
-				case err := <-stdinDone:
-					if err != nil {
-						return nil, err
-					}
+				case serr = <-stdinDone:
 				default:
 				}
-				return nil, nil
+				return nil, errors.Join(serr, rerr)
 			}
 			logger.Debug("stdin->daemon", "size", len(line))
 			if err := conn.Write(connCtx, websocket.MessageText, line); err != nil {
 				// Write failed — this line is pending for retry.
 				connCancel()
-				<-readerDone
-				return line, fmt.Errorf("writing to daemon: %w", err)
+				werr := fmt.Errorf("writing to daemon: %w", err)
+				return line, errors.Join(werr, <-readerDone)
 			}
 			// Sniff handshake frames so we can replay the latest on reconnect.
 			hs.sniff(line)
