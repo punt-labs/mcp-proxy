@@ -30,7 +30,9 @@ func installForSmoke(t *testing.T, home string) string {
 	install.Env = append(os.Environ(), "CGO_ENABLED=0", "GOBIN="+binDir)
 	out, err := install.CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	return filepath.Join(binDir, "mcp-proxy")
+	bin := filepath.Join(binDir, "mcp-proxy")
+	warmUp(t, bin)
+	return bin
 }
 
 func TestObservability_E2E(t *testing.T) {
