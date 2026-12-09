@@ -49,6 +49,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Go toolchain bumped from go1.26.10 to go1.26.11, fixing standard-library
   advisory GO-2026-6859 (net/http `MaxBytesReader` header race) that
   `govulncheck` flags in the shipped binary.
+- Go moves to 1.27 (`go 1.27.0`, toolchain go1.27.5). Every module is
+  updated to its latest release, among them `coder/websocket` 1.8.14 →
+  1.8.16, `modernc.org/sqlite` 1.46.1 → 1.64.0, `spf13/cobra` 1.10.1 →
+  1.10.2, `punt-observe-go` to 2026-12-01, otel 1.47.0 → 1.48.0 and grpc
+  1.83.2 → 1.85.1. `golang.org/x/net` 0.60.0 → 0.65.0 clears GO-2026-6866
+  and GO-2026-6860, which `govulncheck` reported in a required module.
+- The lint tools move to releases that read Go 1.27 packages: staticcheck
+  0.7.0 → 0.8.2, golangci-lint 2.12.1 → 2.16.0, govulncheck 1.7.0 → 1.10.0.
+  staticcheck 0.7.0 failed `make check` under Go 1.27 ("export data version
+  5 is greater than maximum supported version 2").
 
 ## [0.5.0] - 2026-10-22
 
