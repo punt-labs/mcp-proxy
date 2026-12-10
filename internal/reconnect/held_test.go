@@ -123,11 +123,12 @@ func TestRun_RequestAnsweredWhenDaemonStaysDown(t *testing.T) {
 // request is dropped silently on stdout, and logged by count, not content.
 func TestRun_NotificationAgesOut(t *testing.T) {
 	tests := []struct {
-		name string
-		line string
+		name  string
+		line  string
+		count string
 	}{
-		{"notification", `{"jsonrpc":"2.0","method":"notifications/x","params":{"k":"s3cret"}}`},
-		{"client response", `{"jsonrpc":"2.0","id":3,"result":{"k":"s3cret"}}`},
+		{"notification", `{"jsonrpc":"2.0","method":"notifications/x","params":{"k":"s3cret"}}`, "notifications=1"},
+		{"client response", `{"jsonrpc":"2.0","id":3,"result":{"k":"s3cret"}}`, "responses=1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -136,9 +137,9 @@ func TestRun_NotificationAgesOut(t *testing.T) {
 			o.send(t, tt.line)
 
 			require.Eventually(t, func() bool {
-				return strings.Contains(o.logs.String(), "Dropped notifications")
+				return strings.Contains(o.logs.String(), "Dropped held messages")
 			}, 3*time.Second, 10*time.Millisecond, "logs: %q", o.logs.String())
-			assert.Contains(t, o.logs.String(), "count=1")
+			assert.Contains(t, o.logs.String(), tt.count)
 			assert.NotContains(t, o.logs.String(), "s3cret")
 			assert.Empty(t, o.stdout.String())
 			assert.True(t, o.running(), "proxy must keep running")

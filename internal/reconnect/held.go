@@ -69,41 +69,70 @@ func (h *held) timer() (<-chan time.Time, func()) {
 // notifications, never their content. Only call it while no connection is
 // up: the connection's reader goroutine is the other writer of stdout.
 func (h *held) expire(now time.Time) error {
-	dropped := 0
+	var notifications, responses, unparseable int
+	// Log on every path: a failed stdout write must not hide the drops that
+	// came before it.
+	defer func() {
+		if notifications+responses+unparseable == 0 {
+			return
+		}
+		h.logger.Warn("Dropped held messages past the request timeout",
+			"notifications", notifications, "responses", responses,
+			"unparseable", unparseable, "timeout", h.timeout)
+	}()
 	for len(h.items) > 0 && !now.Before(h.items[0].at.Add(h.timeout)) {
 		m := h.items[0]
 		h.pop()
-		resp := unreachableResponse(m.data, h.timeout)
-		if resp == nil {
-			dropped++
-			continue
+		k, id := classify(m.data)
+		switch k {
+		case kindRequest:
+			resp := fmt.Appendf(nil,
+				`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"mcp-proxy: daemon unreachable for %s"}}`,
+				id, h.timeout)
+			if _, err := h.stdout.Write(append(resp, '\n')); err != nil {
+				return &stdoutError{err: err}
+			}
+		case kindNotification:
+			notifications++
+		case kindResponse:
+			responses++
+		default:
+			unparseable++
 		}
-		if _, err := h.stdout.Write(append(resp, '\n')); err != nil {
-			return &stdoutError{err: err}
-		}
-	}
-	if dropped > 0 {
-		h.logger.Warn("Dropped notifications held past the request timeout", "count", dropped, "timeout", h.timeout)
 	}
 	return nil
 }
 
-// unreachableResponse returns the JSON-RPC error answering the request msg,
-// or nil when msg is not a request (a notification, or a client's response to
-// a server request, which has an id but no method and has nobody to be told).
-// The id is copied exactly as received.
-func unreachableResponse(msg []byte, timeout time.Duration) []byte {
+// kind is what a line from stdin is, as far as an outage cares.
+type kind int
+
+const (
+	kindUnparseable  kind = iota // not JSON, or a method that is not a string
+	kindRequest                  // a method and an id
+	kindNotification             // a method, no id
+	kindResponse                 // an id, no method: a client's answer to a server request
+)
+
+// classify returns the kind of msg and, for a request, its id exactly as
+// received.
+func classify(msg []byte) (kind, json.RawMessage) {
 	var env struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
 	}
-	if json.Unmarshal(msg, &env) != nil || env.Method == "" ||
-		len(env.ID) == 0 || bytes.Equal(env.ID, []byte("null")) {
-		return nil
+	if json.Unmarshal(msg, &env) != nil {
+		return kindUnparseable, nil
 	}
-	return fmt.Appendf(nil,
-		`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"mcp-proxy: daemon unreachable for %s"}}`,
-		env.ID, timeout)
+	hasID := len(env.ID) > 0 && !bytes.Equal(env.ID, []byte("null"))
+	switch {
+	case env.Method != "" && hasID:
+		return kindRequest, env.ID
+	case env.Method != "":
+		return kindNotification, nil
+	case hasID:
+		return kindResponse, nil
+	}
+	return kindUnparseable, nil
 }
 
 type dialResult struct {
