@@ -1,8 +1,10 @@
 package reconnect
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -38,4 +40,19 @@ func TestRun_StdinEOFCancelsDial(t *testing.T) {
 	err := runBounded(t, stdin, io.Discard, dial)
 
 	assert.NoError(t, err)
+}
+
+// TestRun_StdinEOFLogsUndeliveredMessages checks that lines dropped because
+// stdin closed during an outage are counted in the log, never quoted.
+func TestRun_StdinEOFLogsUndeliveredMessages(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	stdin := strings.NewReader(`{"id":1,"secret":"s3"}` + "\n" + `{"id":2}` + "\n" + `{"id":3}` + "\n")
+	dial := func(context.Context) (Conn, error) { return nil, errDialDown }
+
+	err := RunWithConfig(context.Background(), stdin, io.Discard, dial, Config{}, logger)
+
+	assert.NoError(t, err)
+	assert.Contains(t, logs.String(), "stdin closed with 3 messages undelivered; daemon unreachable")
+	assert.NotContains(t, logs.String(), "s3")
 }

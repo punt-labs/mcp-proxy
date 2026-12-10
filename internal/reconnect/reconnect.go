@@ -128,7 +128,6 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 	// stdinClosed is closed after lines, so the dial/backoff loop, which does
 	// not read lines, can see that stdin has ended.
 	stdinClosed := make(chan struct{})
-	stdinResult := func() error { return scanResult(stdinDone) }
 	go func() {
 		defer close(stdinClosed)
 		defer close(lines)
@@ -159,6 +158,20 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 	attempt := 0
 	connNum := 0
 
+	// stdinGone ends the run because stdin closed while no connection was up.
+	// The client is gone, so unsent messages are dropped; the log counts them,
+	// and never shows their content.
+	stdinGone := func() error {
+		n := len(lines)
+		if pending != nil {
+			n++
+		}
+		if n > 0 && ctx.Err() == nil {
+			logger.Warn(fmt.Sprintf("stdin closed with %d messages undelivered; daemon unreachable", n))
+		}
+		return stdinEnd(ctx, scanResult(stdinDone))
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -167,7 +180,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		// because no client is left to receive replies.
 		select {
 		case <-stdinClosed:
-			return stdinEnd(ctx, stdinResult())
+			return stdinGone()
 		default:
 		}
 
@@ -177,7 +190,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 				return ctx.Err()
 			}
 			if errors.Is(err, errStdinClosed) {
-				return stdinEnd(ctx, stdinResult())
+				return stdinGone()
 			}
 			wait := nextBackoff(attempt)
 			if attempt == 0 {
@@ -190,7 +203,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-stdinClosed:
-				return stdinEnd(ctx, stdinResult())
+				return stdinGone()
 			}
 			attempt++
 			continue

@@ -336,7 +336,7 @@ A wrapper script that restarts the proxy would lose in-flight messages and requi
 
 ### Backpressure
 
-The `lines` channel has capacity 64. During reconnect (daemon unreachable), stdin messages accumulate in this buffer. If Claude Code sends more than 64 messages before the proxy reconnects, the stdin goroutine blocks, which blocks Claude Code's stdin pipe. This is correct backpressure — the proxy cannot accept unbounded messages without a connection to deliver them. With a 5-second max backoff, 64 messages is unlikely to be hit in practice (MCP request rate is low), but the failure mode is a silent hang with no diagnostic output.
+Superseded by DES-021. A message waiting for the daemon is held for at most a deadline (30 s by default), then answered with an error. The proxy keeps reading stdin during an outage, so it always sees stdin close.
 
 ### Trade-off Accepted
 
@@ -937,6 +937,58 @@ archive and mounts it read-only at `{runtime}/data/govulndb` for govulncheck.
 Ethos must defer when the database is missing or more than 24 hours old.
 Live and CI checks still use the public database.
 Do not use ambient host caches or skip gate targets to accommodate isolation.
+
+## DES-021: Bounded Wait for an Unreachable Daemon
+
+**Date:** 2026-12-09
+**Status:** SETTLED
+**Topic:** What happens to a message from Claude Code while the daemon is unreachable
+
+### Design
+
+Each message read from stdin carries its arrival time. While the proxy is
+disconnected, it keeps reading stdin and holds the messages it cannot send.
+A held message waits at most `request_timeout` (30 s by default; the
+`--request-timeout` flag or the profile's `request_timeout` key, flag first).
+When it passes that deadline:
+
+- A request (it has an `id`) is answered on stdout with a JSON-RPC error for
+  that `id`, code -32000, message `mcp-proxy: daemon unreachable for <duration>`.
+- A notification (no `id`) is dropped, and the drop is logged at Warn with a
+  count.
+
+The proxy keeps running and keeps retrying the connection with the DES-009
+backoff. The retry itself has no limit; only each message's wait does.
+Messages still held when the daemon returns are sent in order, after the
+handshake replay (DES-016). A message whose write failed keeps its original
+arrival time. stdin EOF still ends the proxy at once, even while the daemon
+is unreachable.
+
+### Why
+
+DES-009 held messages with no time limit and stopped reading stdin once 64
+were waiting. Two failures followed:
+
+- A tool call made during an outage waited until the daemon came back or
+  Claude Code gave up on its own, with nothing to tell the user why.
+- With 64 messages waiting, the stdin goroutine blocked and never saw stdin
+  close. A proxy whose client had exited kept retrying forever.
+
+An error for the one request that aged out gives Claude Code a prompt,
+specific failure and leaves the proxy ready for the next call.
+
+### Rejected
+
+- **Exit after 30 s of failed retries.** The next tool call would find no
+  proxy, and Claude Code does not restart an MCP server that exited.
+- **A larger in-memory queue (1,024 messages, excess dropped).** It removes
+  the hang, but a tool call still waits with no limit.
+- **Fail every request at once while disconnected.** A daemon restart takes
+  a second or two; failing calls in that window turns a short blip into
+  errors.
+
+Messages already sent and unanswered when the daemon disconnects are not
+covered here (PL-344).
 
 ## Prior Art
 
