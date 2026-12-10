@@ -26,7 +26,19 @@ func binaryPath(t *testing.T) string {
 	cmd.Dir = findModuleRoot(t)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "go build failed: %s", out)
+	warmUp(t, binPath)
 	return binPath
+}
+
+// warmUp runs bin once so the operating system's first-launch check of a
+// freshly built binary (about a second on macOS) is not charged to the timing
+// of the test that happens to run it first.
+func warmUp(t *testing.T, bin string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), bin, "--help")
+	cmd.Env = runtimeEnv(t.TempDir())
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "warming up %s: %s", bin, out)
 }
 
 func runtimeCommand(t *testing.T, ctx context.Context, bin string, args ...string) *exec.Cmd {
