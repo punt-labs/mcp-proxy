@@ -168,6 +168,8 @@ func TestDispatch_UsageErrors(t *testing.T) {
 		{"version with url", flags{showVersion: true}, []string{"ws://x"}, false, false},
 		{"version with config", flags{showVersion: true, profile: "quarry"}, nil, false, false},
 		{"version with health", flags{showVersion: true, health: true}, nil, false, false},
+		{"version with zero request timeout", flags{showVersion: true, requestTimeoutSet: true}, nil, false, false},
+		{"version with request timeout", flags{showVersion: true, requestTimeoutSet: true, requestTimeout: time.Second}, nil, false, false},
 		// pflag lets --hook="" through silently; without the guard the
 		// caller gets a long-running bridge instead of a usage error.
 		{"empty hook", flags{}, []string{"ws://x"}, false, true},

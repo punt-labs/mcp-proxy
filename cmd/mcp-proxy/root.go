@@ -117,7 +117,7 @@ func wrapFlagError(_ *cobra.Command, err error) error {
 // function has no cobra dependency and stays trivially testable.
 func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if f.showVersion {
-		if f.profile != "" || f.health || f.hookEvent != "" || f.hookAsync || len(args) > 0 {
+		if f.profile != "" || f.health || f.hookEvent != "" || f.hookAsync || f.requestTimeoutSet || len(args) > 0 {
 			return &usageError{msg: "--version takes no other arguments"}
 		}
 		_, _ = fmt.Fprintf(stdout, "mcp-proxy %s\n", version)
