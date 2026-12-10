@@ -90,10 +90,14 @@ func TestRun_HeldMessagesFollowHandshakeReplay(t *testing.T) {
 		5*time.Second, time.Millisecond)
 	o.send(t, held1)
 	o.send(t, held2)
+	close(up)
+	// Wait until the replayed initialize is written, so the proxy has
+	// registered its ID to swallow before the answer can be read.
+	require.Eventually(t, func() bool { return len(conn2.messages()) >= 1 },
+		5*time.Second, time.Millisecond)
 	// The replayed initialize's answer, then a marker that follows it.
 	conn2.in <- []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)
 	conn2.in <- []byte(sentinel)
-	close(up)
 
 	want := []string{initialize, initialized, held1, held2}
 	require.Eventually(t, func() bool { return len(conn2.messages()) == len(want) },
