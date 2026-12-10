@@ -132,7 +132,7 @@ func TestRunConnection_ReaderErrorSurfaces(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 			_, err := runConnection(
-				context.Background(), newStallConn(tt.failOn), lines, stdinDone,
+				context.Background(), newStallConn(tt.failOn), lines, stdinDone, make(chan struct{}),
 				stdout, tt.pending, Config{}, logger, tt.hs(), tt.isReconnect,
 			)
 

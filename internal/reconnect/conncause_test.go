@@ -41,10 +41,10 @@ func (c *scriptConn) Ping(context.Context) error                                
 func (c *scriptConn) CloseNow() error                                            { return nil }
 
 // runOne runs one connection with fresh state and returns its error.
-func runOne(conn Conn, lines <-chan []byte, stdout io.Writer, cfg Config) error {
+func runOne(conn Conn, lines <-chan []byte, stdinClosed <-chan struct{}, stdout io.Writer, cfg Config) error {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	_, err := runConnection(
-		context.Background(), conn, lines, make(chan error, 1),
+		context.Background(), conn, lines, make(chan error, 1), stdinClosed,
 		stdout, nil, cfg, logger, &handshake{}, false,
 	)
 	return err
@@ -65,7 +65,7 @@ func TestRunConnection_KeepaliveFailureKeepsCause(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := Config{PingInterval: 5 * time.Millisecond, PongTimeout: 5 * time.Millisecond}
 
-			err := runOne(&scriptConn{pingErr: tt.pingErr}, make(chan []byte), io.Discard, cfg)
+			err := runOne(&scriptConn{pingErr: tt.pingErr}, make(chan []byte), make(chan struct{}), io.Discard, cfg)
 
 			require.ErrorIs(t, err, tt.pingErr)
 			assert.ErrorContains(t, err, "keepalive ping")
@@ -91,7 +91,7 @@ func TestRunConnection_ReadErrorAtCancelSurfaces(t *testing.T) {
 			lines := make(chan []byte)
 			close(lines) // stdin EOF: the writer cancels the connection
 
-			err := runOne(&scriptConn{readErr: tt.readErr}, lines, io.Discard, Config{})
+			err := runOne(&scriptConn{readErr: tt.readErr}, lines, make(chan struct{}), io.Discard, Config{})
 
 			var sc *stdinClosedError
 			require.ErrorAs(t, err, &sc)
@@ -102,4 +102,20 @@ func TestRunConnection_ReadErrorAtCancelSurfaces(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRunConnection_ReaderFailureWithStdinClosed checks that when the reader
+// fails as stdin closes, and the connection ends through the cancel rather
+// than through the closed lines channel, the result is still the shutdown
+// signal. Otherwise the caller logs "reconnecting" and skips the reader error.
+func TestRunConnection_ReaderFailureWithStdinClosed(t *testing.T) {
+	stdinClosed := make(chan struct{})
+	stdout := failWriter{onFail: func() { close(stdinClosed) }}
+
+	// lines stays open and empty, so only the cancel can end the writer.
+	err := runOne(newStallConn(0), make(chan []byte), stdinClosed, stdout, Config{})
+
+	var sc *stdinClosedError
+	require.ErrorAs(t, err, &sc)
+	assert.ErrorIs(t, sc.reader, errStdoutClosed)
 }
