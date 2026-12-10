@@ -232,8 +232,8 @@ func runConnection(
 	hs *handshake,
 	isReconnect bool,
 ) ([]byte, error) {
-	connCtx, connCancel := context.WithCancel(ctx)
-	defer connCancel()
+	connCtx, connCancel := context.WithCancelCause(ctx)
+	defer connCancel(nil)
 
 	readerDone := make(chan error, 1)
 	swallowCh := make(chan json.RawMessage, 1)
@@ -257,7 +257,7 @@ func runConnection(
 							return
 						}
 						logger.Debug("Daemon keepalive ping failed")
-						connCancel()
+						connCancel(fmt.Errorf("keepalive ping: %w", err))
 						return
 					}
 					logger.Debug("ping ok")
@@ -269,11 +269,14 @@ func runConnection(
 	// Reader goroutine: daemon -> stdout.
 	// Only this goroutine writes to stdout — no mutex needed.
 	go func() {
-		defer connCancel() // signal writer to stop on disconnect
+		defer connCancel(nil) // signal writer to stop on disconnect
 		for {
 			_, msg, err := conn.Read(connCtx)
 			if err != nil {
-				if connCtx.Err() != nil {
+				// Once the connection is cancelled, Read fails with the
+				// context error: that is the cancel, not a daemon failure.
+				// Any other error is real, even if it raced the cancel.
+				if cerr := connCtx.Err(); cerr != nil && errors.Is(err, cerr) {
 					readerDone <- nil
 					return
 				}
@@ -324,7 +327,7 @@ func runConnection(
 			case <-swallowCh:
 			default:
 			}
-			connCancel()
+			connCancel(nil)
 			werr := fmt.Errorf("writing replayed initialize: %w", err)
 			logger.Info("Handshake replay finished", "outcome", "failure")
 			return pending, errors.Join(werr, <-readerDone)
@@ -335,7 +338,7 @@ func runConnection(
 				case <-swallowCh:
 				default:
 				}
-				connCancel()
+				connCancel(nil)
 				werr := fmt.Errorf("writing replayed initialized: %w", err)
 				logger.Info("Handshake replay finished", "outcome", "failure")
 				return pending, errors.Join(werr, <-readerDone)
@@ -349,7 +352,7 @@ func runConnection(
 	if pending != nil {
 		logger.Debug("retrying pending message", "size", len(pending))
 		if err := conn.Write(connCtx, websocket.MessageText, pending); err != nil {
-			connCancel()
+			connCancel(nil)
 			werr := fmt.Errorf("writing pending to daemon: %w", err)
 			return pending, errors.Join(werr, <-readerDone)
 		}
@@ -363,7 +366,7 @@ func runConnection(
 				// Channel closed — stdin EOF.
 				// Cancel conn context to unblock the reader goroutine,
 				// then wait for it to exit.
-				connCancel()
+				connCancel(nil)
 				// A reader that failed before the cancel (daemon read or
 				// stdout write) must not be lost, so its error travels in
 				// the stdinClosedError for the caller to log. EOF is the
@@ -384,7 +387,7 @@ func runConnection(
 			logger.Debug("stdin->daemon", "size", len(line))
 			if err := conn.Write(connCtx, websocket.MessageText, line); err != nil {
 				// Write failed — this line is pending for retry.
-				connCancel()
+				connCancel(nil)
 				werr := fmt.Errorf("writing to daemon: %w", err)
 				return line, errors.Join(werr, <-readerDone)
 			}
@@ -397,7 +400,7 @@ func runConnection(
 			if err != nil {
 				return nil, err
 			}
-			return nil, fmt.Errorf("connection lost: %w", connCtx.Err())
+			return nil, fmt.Errorf("connection lost: %w", context.Cause(connCtx))
 		}
 	}
 }
