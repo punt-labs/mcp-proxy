@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -101,6 +102,14 @@ func FailureReason(err error) string {
 	case websocket.CloseStatus(err) != -1:
 		return "websocket_closed"
 	case errors.Is(err, io.EOF):
+		return "unexpected_eof"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection_reset"
+	case errors.Is(err, syscall.EPIPE):
+		return "broken_pipe"
+	case errors.Is(err, net.ErrClosed):
+		return "connection_closed"
+	case errors.Is(err, io.ErrUnexpectedEOF):
 		return "unexpected_eof"
 	default:
 		return "unclassified"
