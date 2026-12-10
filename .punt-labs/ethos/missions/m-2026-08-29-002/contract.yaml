@@ -1,0 +1,176 @@
+mission_id: m-2026-08-29-002
+status: open
+type: implement
+created_at: "2026-08-29T10:09:56Z"
+updated_at: "2026-08-29T10:09:56Z"
+repo: punt-labs/mcp-proxy
+leader: claude
+worker: mdm
+evaluator:
+    handle: rop
+    pinned_at: "2026-08-29T10:09:56Z"
+    hash: a900c818377c419963fb1a3c37bdf5be24afdc477771201993c4e838e705a164
+inputs:
+    files:
+        - docs/cli-cobra.md
+        - main.go
+        - Makefile
+        - README.md
+        - DESIGN.md
+        - CHANGELOG.md
+        - internal/e2e/proxy_test.go
+        - internal/config/config.go
+        - internal/hook/hook.go
+        - internal/transport/dial.go
+        - CLAUDE.md
+        - ../punt-kit/standards/cli.md
+        - ../punt-kit/standards/go.md
+write_set:
+    - cmd/mcp-proxy/main.go
+    - cmd/mcp-proxy/root.go
+    - cmd/mcp-proxy/root_test.go
+    - cmd/mcp-proxy/run.go
+    - cmd/mcp-proxy/run_test.go
+    - cmd/mcp-proxy/version.go
+    - cmd/mcp-proxy/version_test.go
+    - main.go
+    - go.mod
+    - go.sum
+    - Makefile
+    - internal/e2e/proxy_test.go
+    - internal/e2e/cli_test.go
+    - README.md
+    - CHANGELOG.md
+    - DESIGN.md
+    - docs/cli-cobra.md
+success_criteria:
+    - Root command runs the MCP bridge as before; `mcp-proxy <url>` behaves identically to the pre-migration binary.
+    - '`mcp-proxy --help` and `mcp-proxy -h` print usage and exit 0.'
+    - '`mcp-proxy --version` and `mcp-proxy version` both print `mcp-proxy <semver>` and exit 0.'
+    - '`mcp-proxy --nonsense` exits 2 with an ''unknown flag'' message on stderr.'
+    - Every argv shape currently supported (per README's Commands table and per docs/cli-cobra.md section 2's five-row table) still parses to the same behavior.
+    - '`make check` exits 0 end-to-end after every commit; no suppressions added.'
+    - '`make dist` builds all four target binaries; `file dist/mcp-proxy-linux-amd64` still reports ''statically linked''.'
+    - Binary-size delta on linux-amd64 recorded in CHANGELOG under [Unreleased].
+    - DES-017 landed in DESIGN.md with Status SETTLED and Implementation reference.
+    - No changes to internal/bridge, internal/reconnect, internal/transport, internal/session, internal/hook, internal/debuglog, or internal/testutil.
+budget:
+    rounds: 5
+    reflection_after_each: false
+current_round: 1
+round_decisions:
+    version: 1
+    entries: []
+context: |
+    Bead: mcp-proxy-6cx. Implement the cobra migration designed in
+    docs/cli-cobra.md. The design has been ratified by the operator with
+    three specific decisions confirmed:
+
+      1. Move main.go under cmd/mcp-proxy/ per go.md:65-92 (breaks
+         `go install github.com/punt-labs/mcp-proxy@latest` — becomes
+         `go install github.com/punt-labs/mcp-proxy/cmd/mcp-proxy@latest`;
+         document in CHANGELOG).
+      2. Deviation from cli.md:158-162 (naked root command runs the
+         bridge) is accepted. Document in DES-017 alongside the other
+         rejected alternatives.
+      3. Exit-code 1-vs-2 split via SilenceErrors/SilenceUsage + typed
+         usageError is accepted; the e2e regression test in the design's
+         §9 (unknown-flag exits 2) is the guard against future pflag
+         internals changes.
+
+    Read docs/cli-cobra.md end-to-end before touching code. The design is
+    the specification for this mission. Do not revisit settled design
+    decisions; if you discover a genuine problem during implementation,
+    raise it in your commit message and continue with a documented
+    workaround, or halt and reflect back to the leader.
+
+    Bounded scope:
+      - This mission is a CLI-framework refactor ONLY. Wire format,
+        transport, session identity, reconnect, and MCP handshake replay
+        are unchanged. If you find yourself editing internal/bridge,
+        internal/reconnect, internal/transport, internal/session,
+        internal/hook, internal/config, internal/debuglog, or
+        internal/testutil in a way that changes their behavior, stop.
+      - The write_set does allow test-only touch of internal/e2e for new
+        CLI tests, and internal/config only for a follow-up fix if the
+        design's §7 "empty-string --config" edge case surfaces there.
+        Any other internal/* change is out of scope.
+
+    Ordering of work (each item = one commit at minimum):
+
+      1. Set up cmd/mcp-proxy/ scaffold with main.go + root.go stubs.
+         Wire cobra as a require in go.mod (v1.10.1); go mod tidy.
+         Verify: `go build ./cmd/mcp-proxy/` succeeds and produces a
+         runnable binary that exits 2 on unknown args.
+      2. Port version handling into cmd/mcp-proxy/version.go — the
+         `version` subcommand AND the `--version` flag on root, both
+         reading the same `main.version` variable set via -ldflags.
+         Update Makefile's LDFLAGS to target the new package path.
+      3. Port the flag surface into cmd/mcp-proxy/root.go per §3 of the
+         design (all local flags: --config, --health, --hook, --async,
+         --version). Do not implement any RunE dispatch yet — just the
+         cobra tree, --help output, and the usage-template pin from §7.
+      4. Wire the RunE dispatch per §4: SilenceErrors, SilenceUsage,
+         typed usageError sentinel, cobra flag-parse errors routed to
+         exit 2 in main.go's error switch. Cover both the standard
+         flag-parse errors (unknown flag, missing value) and the
+         runtime usage checks (--async without --hook, --health with
+         --hook, --hook or --health with no URL and no --config,
+         --config empty string, --version with any other flag or
+         positional arg).
+      5. Port the run helpers (runProxy, runHealthCheck, runHook) from
+         main.go into cmd/mcp-proxy/run.go. Preserve their signatures
+         and behavior verbatim per the design's §5 table. Delete the
+         old main.go from the repo root in the same commit.
+      6. Update Makefile: `build` and `dist` targets point at
+         `./cmd/mcp-proxy/`. Confirm `make check` and `make dist`
+         both still work.
+      7. Add unit tests in cmd/mcp-proxy/root_test.go covering the
+         §9 test matrix (order independence table, --config/URL/default
+         precedence, usage-error surface, --help/-h return nil,
+         --version and `version` subcommand output).
+      8. Add e2e tests in internal/e2e/cli_test.go per §9 (mcp-proxy
+         --help exits 0, --version stdout format, `version` subcommand,
+         --nonsense exits 2, missing config profile exit-1 documentation).
+      9. Update README.md: Commands table now describes the flag
+         surface with cobra's --help as the canonical source per §10.
+         Update the go install line to point at
+         `github.com/punt-labs/mcp-proxy/cmd/mcp-proxy`.
+     10. Add DES-017 to DESIGN.md, verbatim from the design doc's §8.
+         Flip Status from PROPOSED to SETTLED. Add the "Implementation"
+         line pointing at cmd/mcp-proxy/root.go and cmd/mcp-proxy/main.go.
+         Flip docs/cli-cobra.md's own Status line from "proposed" to
+         "settled".
+     11. Add CHANGELOG entry under [Unreleased] per §10's draft.
+         Record the actual binary-size delta measured on linux-amd64
+         (before/after `make dist`) in the Changed block.
+
+    Every commit MUST pass `make check` (vet, staticcheck, golangci-lint,
+    govulncheck, markdownlint, race tests). No suppressions added — if
+    golangci-lint flags something in the new cobra code, fix it, don't
+    suppress.
+
+    Commit incrementally — one commit per logical step above, or finer
+    where it helps review. Each commit must pass `make check`. Do not
+    accumulate more than 30 minutes of uncommitted changes.
+
+    Constraints:
+      - No //nolint without a rationale comment stating WHY the finding
+        does not apply. Same rule from the earlier lint baseline pass.
+      - No changes to the wire format, transport, session identity,
+        reconnect, or handshake replay logic. If you touch internal/*
+        beyond what write_set permits, halt and reflect.
+      - Do not run `mcp-proxy` from Bash without a controlled invocation.
+        The binary hangs on invalid input; e2e tests should use the
+        test binary path with an httptest mock daemon or a subprocess
+        wrapper with timeout.
+      - The go.mod's `toolchain go1.26.6` directive stays; adding cobra
+        does not require a Go version bump.
+
+    When you finish, write your result to
+    `.tmp/missions/results/6cx-implement.md` with:
+      - Final commit range (git log oneline branch..HEAD).
+      - Actual binary-size delta on linux-amd64 (bytes before/after).
+      - `make check` output (last 15 lines).
+      - Any deviations from the design and why.
+      - Anything you noticed but did not fix (for follow-up beads).

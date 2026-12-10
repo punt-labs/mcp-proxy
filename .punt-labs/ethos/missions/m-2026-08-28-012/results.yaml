@@ -1,0 +1,36 @@
+results:
+    - mission: m-2026-08-28-012
+      round: 1
+      created_at: "2026-08-28T14:55:10Z"
+      author: mdm
+      verdict: pass
+      confidence: 0.9
+      files_changed:
+        - path: docs/cli-cobra.md
+          added: 724
+          removed: 0
+      evidence:
+        - name: markdownlint docs/cli-cobra.md
+          status: pass
+        - name: cited main.go:57-142, cli.md, go.md, DESIGN.md for every design decision
+          status: pass
+        - name: four rejected alternatives to cobra (flag, urfave/cli, kingpin, kong) plus one no-subcommand variant
+          status: pass
+        - name: DES-017 draft included (Date/Status PROPOSED/Topic/Design/Why/Rejected/Trade-off/Related)
+          status: pass
+      open_questions:
+        - Confirm binary-size delta at implementation time (design assumes ~1.0-1.5 MiB stripped).
+        - Ratify or reject hidden 'health' / 'hook' subcommand aliases as a follow-up (out of scope here).
+      prose: |
+        Chose flag-first cobra: naked root command runs the bridge; one
+        `version` subcommand for standards alignment; --health, --hook,
+        --async, --config, --version stay as root flags. Every current
+        argv shape parses identically under cobra/pflag because pflag
+        interleaves flags with positionals natively. Exit-code contract
+        (0/1/2) preserved via SilenceErrors + SilenceUsage + a typed
+        usageError sentinel in main. Package layout moves under
+        cmd/mcp-proxy/ per go.md:65-92.
+
+        Riskiest thing: the exit-2/exit-1 split rides on identifying
+        pflag-emitted parse errors. If cobra changes how those errors
+        are surfaced, the usage/runtime distinction goes with it.

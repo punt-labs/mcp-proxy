@@ -1,0 +1,129 @@
+mission_id: m-2026-08-28-012
+status: closed
+type: implement
+created_at: "2026-08-28T14:49:33Z"
+updated_at: "2026-08-29T10:09:51Z"
+closed_at: "2026-08-29T10:09:51Z"
+repo: punt-labs/mcp-proxy
+leader: claude
+worker: mdm
+evaluator:
+    handle: rop
+    pinned_at: "2026-08-28T14:49:33Z"
+    hash: a900c818377c419963fb1a3c37bdf5be24afdc477771201993c4e838e705a164
+inputs:
+    files:
+        - main.go
+        - README.md
+        - DESIGN.md
+        - CLAUDE.md
+        - internal/config/config.go
+        - internal/hook/hook.go
+        - internal/transport/dial.go
+        - Makefile
+        - ../punt-kit/standards/cli.md
+        - ../punt-kit/standards/go.md
+write_set:
+    - docs/cli-cobra.md
+success_criteria:
+    - Deliverable is docs/cli-cobra.md, complete against the ten required sections above.
+    - Passes markdownlint.
+    - Each design decision cites the file:line or standard section it derives from — no hand-wave claims.
+    - Explicit "reject vs choose" language for at least three alternatives to cobra.
+    - The proposed DES-* entry is drop-in ready for DESIGN.md (Date / Status PROPOSED / Topic / Design / Why / Rejected sections).
+budget:
+    rounds: 3
+    reflection_after_each: false
+current_round: 1
+round_decisions:
+    version: 1
+    entries: []
+context: |
+    Bead: mcp-proxy-6cx. Design a cobra migration for mcp-proxy's CLI surface.
+
+    Today's parseArgs (main.go:57-140) is hand-rolled stdlib flag parsing.
+    It handles four modes — proxy, --health, --hook (sync + async), --config —
+    and accepts the URL either positionally or via --config. Two flexibility
+    quirks the design MUST preserve:
+
+      - URL and --hook <event> can appear in either order
+        (main.go:102-116's two branches).
+      - --health and --hook accept the URL optionally when --config
+        supplies one (main.go:86-99 for --health, and the --hook
+        construction in run()).
+
+    The exit-code contract MUST also be preserved:
+      0 = clean shutdown / health OK / hook OK
+      1 = runtime error / health fail / daemon error response
+      2 = usage error
+
+    User-visible gap this migration closes: `mcp-proxy --help` today
+    treats "--help" as a URL and enters the reconnect loop. After
+    migration, --help must print usage and exit 0; --version must print
+    the version stamped via -ldflags -X main.version and exit 0.
+
+    Constraints:
+      - Add exactly one direct dependency: spf13/cobra. Do not pull in
+        viper or any other cobra extension unless it earns its place
+        with a stated reason. Evaluate what the addition does to
+        static-build size (DES-014 sets the invariant that
+        CGO_ENABLED=0 stays on).
+      - punt-kit/standards/cli.md is the authoritative CLI standard.
+        Read it end-to-end and map mcp-proxy onto its Layer 1 / Layer 2 /
+        diagnostics structure. mcp-proxy is a single-purpose binary, not
+        a multi-noun tool, so the Layer 1 story may be one "run" verb
+        or a naked default command — argue which and cite the standard.
+      - The Z spec (docs/mcp-proxy.tex) does not model CLI parsing;
+        no change there.
+      - DES-014 (static build) constraint stays: CGO_ENABLED=0, small
+        binary, no libc linkage on Linux.
+
+    Deliverable: docs/cli-cobra.md — a design document, not code.
+    Cobra code goes into the implementation mission that runs after
+    the leader reviews this design and the operator ratifies.
+
+    Required sections in the design document:
+
+      1. Command layout. Root command, subcommands (if any), positional
+         args, flags. Argue for the shape vs alternatives. Show the
+         exact `--help` output the design produces.
+      2. Argument-order preservation. Concretely how cobra will accept
+         both `mcp-proxy <url> --hook <event>` and
+         `mcp-proxy --hook <event> <url>`, and both `--health <url>`
+         and `--config <profile> --health` (URL optional under --config).
+      3. Flag surface. Every flag (--help, --version, --health, --hook,
+         --async, --config) — long form, short form (if any), default,
+         env-var fallback (if any), whether the flag is global or
+         subcommand-local. Include the flags the standard requires but
+         the current CLI omits (e.g. --json, if it fits mcp-proxy).
+      4. Exit-code preservation. How the new code path guarantees the
+         0/1/2 contract, including cobra's own usage-error behaviour.
+      5. Package layout. Whether cmd/ subdirectory is introduced, what
+         moves out of main.go into cmd/, and what stays. Cite Go
+         convention and how it interacts with the module path.
+      6. Dependency footprint. spf13/cobra version pin, transitive
+         dependencies pulled in, size delta on the linux-amd64 static
+         binary before/after (state assumption if you can't measure
+         here; the implementation mission will).
+      7. Migration risks. What could break. Two entries minimum:
+         flag-parse edge cases the current code handles that cobra
+         might not; how tests need to change.
+      8. DES-* number to assign. Propose a DES-017 (or next available)
+         entry with Date/Status/Topic header. Include the Rejected-alternatives
+         list (e.g. keep stdlib flag, urfave/cli, kingpin, alecthomas/kong).
+      9. Test plan. What existing tests need to change; what new tests
+         are needed (unit for arg parsing, e2e for --help / --version /
+         mode switching). Estimate.
+     10. Rollout. Whether this is one PR or split; what the CHANGELOG
+         entry looks like; README changes required.
+
+    Non-goals for THIS mission:
+      - Do not implement anything. This is design only.
+      - Do not touch main.go, go.mod, go.sum, or any Go file. Write
+        set is docs/cli-cobra.md only.
+      - Do not change the wire format, transport, session identity,
+        reconnect, or handshake replay logic. Bead 6cx is purely a
+        CLI framework refactor.
+
+    When you finish, print a one-line summary to your result: which
+    design you chose, and the single riskiest thing about it.
