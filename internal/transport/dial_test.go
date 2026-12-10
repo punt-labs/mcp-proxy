@@ -2,10 +2,15 @@ package transport_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -168,4 +173,29 @@ func TestDial_Timeout(t *testing.T) {
 	// Non-routable address to trigger timeout.
 	_, err := transport.Dial(ctx, "ws://192.0.2.1:9999/mcp", 1, nil, "", logger)
 	require.Error(t, err)
+}
+
+func TestFailureReason_ConnectionEnds(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"reset", syscall.ECONNRESET, "connection_reset"},
+		{"broken pipe", syscall.EPIPE, "broken_pipe"},
+		{"closed", net.ErrClosed, "connection_closed"},
+		{"unexpected eof", io.ErrUnexpectedEOF, "unexpected_eof"},
+		{"eof", io.EOF, "unexpected_eof"},
+		{"read wrapped", fmt.Errorf("reading from daemon: %w", syscall.ECONNRESET), "connection_reset"},
+		{"write wrapped", fmt.Errorf("writing to daemon: %w", syscall.EPIPE), "broken_pipe"},
+		{"op error", fmt.Errorf("reading from daemon: %w", &net.OpError{Op: "read", Err: net.ErrClosed}), "connection_closed"},
+		{"joined", errors.Join(fmt.Errorf("writing to daemon: %w", syscall.EPIPE), fmt.Errorf("reading from daemon: %w", io.ErrUnexpectedEOF)), "broken_pipe"},
+		{"joined reader only", errors.Join(errors.New("write failed"), fmt.Errorf("reading from daemon: %w", io.ErrUnexpectedEOF)), "unexpected_eof"},
+		{"other", errors.New("something"), "unclassified"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, transport.FailureReason(tt.err))
+		})
+	}
 }

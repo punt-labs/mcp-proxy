@@ -6,12 +6,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/punt-labs/mcp-proxy/internal/config"
+	"github.com/punt-labs/mcp-proxy/internal/reconnect"
 )
 
 // parseOnly executes rootCmd against argv but replaces the RunE with a
@@ -166,6 +168,8 @@ func TestDispatch_UsageErrors(t *testing.T) {
 		{"version with url", flags{showVersion: true}, []string{"ws://x"}, false, false},
 		{"version with config", flags{showVersion: true, profile: "quarry"}, nil, false, false},
 		{"version with health", flags{showVersion: true, health: true}, nil, false, false},
+		{"version with zero request timeout", flags{showVersion: true, requestTimeoutSet: true}, nil, false, false},
+		{"version with request timeout", flags{showVersion: true, requestTimeoutSet: true, requestTimeout: time.Second}, nil, false, false},
 		// pflag lets --hook="" through silently; without the guard the
 		// caller gets a long-running bridge instead of a usage error.
 		{"empty hook", flags{}, []string{"ws://x"}, false, true},
@@ -340,6 +344,80 @@ func TestRootCmd_CobraArgsErrors(t *testing.T) {
 			require.Error(t, err)
 			assert.True(t, isUsageError(err), "must classify as usage error: %v", err)
 			assert.Contains(t, err.Error(), tc.wantSub)
+		})
+	}
+}
+
+// TestRootCmd_RequestTimeoutFlag checks the flag's parsing and that only an
+// explicitly set value is validated.
+func TestRootCmd_RequestTimeoutFlag(t *testing.T) {
+	tests := []struct {
+		name    string
+		argv    []string
+		wantSet bool
+		want    time.Duration
+	}{
+		{"default", []string{"ws://x"}, false, reconnect.DefaultRequestTimeout},
+		{"set", []string{"--request-timeout", "90s", "ws://x"}, true, 90 * time.Second},
+		{"set with equals", []string{"--request-timeout=1m", "ws://x"}, true, time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _, err := parseOnly(t, tt.argv)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, f.requestTimeout)
+			assert.Equal(t, tt.wantSet, f.requestTimeoutSet)
+		})
+	}
+
+	t.Run("not a duration", func(t *testing.T) {
+		_, _, err := parseOnly(t, []string{"--request-timeout", "soon", "ws://x"})
+
+		var ue *usageError
+		assert.ErrorAs(t, err, &ue)
+	})
+}
+
+// TestDispatch_RequestTimeoutRejected checks that zero and negative values
+// are usage errors.
+func TestDispatch_RequestTimeoutRejected(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Second} {
+		t.Run(d.String(), func(t *testing.T) {
+			f := flags{requestTimeout: d, requestTimeoutSet: true}
+			var stdout, stderr bytes.Buffer
+
+			err := dispatch(context.Background(), &f, false, false, []string{"ws://x"}, strings.NewReader(""), &stdout, &stderr)
+
+			var ue *usageError
+			require.ErrorAs(t, err, &ue)
+			assert.Contains(t, ue.Error(), "--request-timeout")
+		})
+	}
+}
+
+// TestResolveRequestTimeout checks the precedence: flag, then profile, then
+// the default.
+func TestResolveRequestTimeout(t *testing.T) {
+	tests := []struct {
+		name string
+		f    flags
+		prof config.Profile
+		want time.Duration
+	}{
+		{"default", flags{}, config.Profile{}, reconnect.DefaultRequestTimeout},
+		{"profile", flags{}, config.Profile{RequestTimeout: 45 * time.Second}, 45 * time.Second},
+		{"flag", flags{requestTimeout: 10 * time.Second, requestTimeoutSet: true}, config.Profile{}, 10 * time.Second},
+		{
+			"flag beats profile",
+			flags{requestTimeout: 10 * time.Second, requestTimeoutSet: true},
+			config.Profile{RequestTimeout: 45 * time.Second},
+			10 * time.Second,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, resolveRequestTimeout(&tt.f, tt.prof))
 		})
 	}
 }

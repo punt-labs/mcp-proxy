@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -41,6 +42,19 @@ type Config struct {
 	// PongTimeout is how long to wait for a pong response before
 	// declaring the daemon unresponsive and forcing a reconnect.
 	PongTimeout time.Duration
+
+	// RequestTimeout is how long a message from stdin is held while the
+	// daemon is unreachable. A request that outlives it is answered with a
+	// JSON-RPC error; a notification is dropped. Zero means
+	// DefaultRequestTimeout.
+	RequestTimeout time.Duration
+}
+
+func (c Config) requestTimeout() time.Duration {
+	if c.RequestTimeout <= 0 {
+		return DefaultRequestTimeout
+	}
+	return c.RequestTimeout
 }
 
 // backoff schedule: 250ms, 500ms, 1s, 2s, 4s, 5s (cap).
@@ -60,21 +74,97 @@ func nextBackoff(attempt int) time.Duration {
 	return backoffSteps[attempt]
 }
 
+// stdinClosedError reports that stdin reached EOF, the shutdown signal. It
+// carries the stdin scan error and any reader error seen before shutdown.
+type stdinClosedError struct {
+	scan   error
+	reader error
+}
+
+func (e *stdinClosedError) Error() string {
+	if err := errors.Join(e.scan, e.reader); err != nil {
+		return "stdin closed: " + err.Error()
+	}
+	return "stdin closed"
+}
+
+func (e *stdinClosedError) Unwrap() []error { return []error{e.scan, e.reader} }
+
+// stdoutError reports that a daemon reply could not be written to stdout. It
+// is fatal: a new connection cannot deliver replies to a client that is gone.
+type stdoutError struct{ err error }
+
+func (e *stdoutError) Error() string { return "writing to stdout: " + e.err.Error() }
+
+func (e *stdoutError) Unwrap() error { return e.err }
+
+// FailureReason lets transport.FailureReason classify the error.
+func (e *stdoutError) FailureReason() string { return "stdout_closed" }
+
+// logReaderAtShutdown logs the reader's failure when stdin closed. A stdout
+// failure is the client leaving, not a daemon fault.
+func logReaderAtShutdown(logger *slog.Logger, err error) {
+	var se *stdoutError
+	if errors.As(err, &se) {
+		logger.Warn("stdout closed at shutdown", "reason", transport.FailureReason(se))
+		return
+	}
+	logger.Warn("Daemon reader failed before stdin closed", "reason", transport.FailureReason(err))
+}
+
+// writeFailure joins into werr the reason connCtx was cancelled when something
+// other than our own cancel did it, such as the keepalive. Without it the write
+// fails with a bare context error and the log says "unclassified". Call it
+// before cancelling connCtx ourselves: the first cancel's cause is the one kept.
+func writeFailure(connCtx context.Context, werr error) error {
+	if cause := context.Cause(connCtx); cause != nil && !errors.Is(cause, connCtx.Err()) {
+		return errors.Join(werr, cause)
+	}
+	return werr
+}
+
+// scanResult returns the stdin scan error, if any. Call it only once stdin
+// has closed: on clean EOF nothing was sent to stdinDone, and on a scanner
+// error the send happens-before close(lines) and close(stdinClosed), so the
+// buffered value is visible.
+func scanResult(stdinDone <-chan error) error {
+	select {
+	case err := <-stdinDone:
+		return err
+	default:
+		return nil
+	}
+}
+
+// stdinEnd is the result of a run that ended because stdin closed. The stdin
+// goroutine also closes stdinClosed when cancellation interrupts it, so a
+// cancelled context takes precedence: a cancel must never look like a clean EOF.
+func stdinEnd(ctx context.Context, scan error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return scan
+}
+
 // Run bridges stdin/stdout to a daemon via the provided dial function, reconnecting
-// on daemon disconnect with exponential backoff. It returns nil on stdin EOF, or
-// an error if the context is cancelled.
+// on daemon disconnect with exponential backoff. It returns nil on stdin EOF, even
+// while the daemon is unreachable, or an error if the context is cancelled.
 func Run(ctx context.Context, stdin io.Reader, stdout io.Writer, dial DialFunc, logger *slog.Logger) error {
 	return RunWithConfig(ctx, stdin, stdout, dial, Config{}, logger)
 }
 
 // RunWithConfig is like Run but accepts explicit configuration.
 func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial DialFunc, cfg Config, logger *slog.Logger) error {
-	lines := make(chan []byte, 64)
+	lines := make(chan stamped, 64)
 
 	// Stdin goroutine: lives for the process lifetime.
 	// Reads lines, copies bytes, sends to channel. Closes channel on EOF.
 	stdinDone := make(chan error, 1)
+	// stdinClosed is closed after lines, so the dial/backoff loop, which does
+	// not read lines, can see that stdin has ended.
+	stdinClosed := make(chan struct{})
 	go func() {
+		defer close(stdinClosed)
 		defer close(lines)
 		scanner := bufio.NewScanner(stdin)
 		scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024) // 1MB max line
@@ -88,7 +178,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			copy(line, raw)
 
 			select {
-			case lines <- line:
+			case lines <- stamped{data: line, at: time.Now()}:
 			case <-ctx.Done():
 				return
 			}
@@ -98,20 +188,45 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		}
 	}()
 
-	var pending []byte
+	h := &held{timeout: cfg.requestTimeout(), stdout: stdout, logger: logger}
 	var hs handshake
 	attempt := 0
 	connNum := 0
+
+	// stdinGone ends the run because stdin closed while no connection was up.
+	// The client is gone, so unsent messages are dropped; the log counts them,
+	// and never shows their content.
+	stdinGone := func() error {
+		n := len(lines) + h.len()
+		if n > 0 && ctx.Err() == nil {
+			logger.Warn(fmt.Sprintf("stdin closed with %d messages undelivered; daemon unreachable", n))
+		}
+		return stdinEnd(ctx, scanResult(stdinDone))
+	}
 
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		// stdin EOF is the shutdown signal; lines still buffered are dropped
+		// because no client is left to receive replies.
+		select {
+		case <-stdinClosed:
+			return stdinGone()
+		default:
+		}
 
-		conn, err := dial(ctx)
+		conn, err := dialHolding(ctx, dial, lines, stdinClosed, h)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			var se *stdoutError
+			if errors.As(err, &se) {
+				return err
+			}
+			if errors.Is(err, errStdinClosed) {
+				return stdinGone()
 			}
 			wait := nextBackoff(attempt)
 			if attempt == 0 {
@@ -119,10 +234,14 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			} else {
 				logger.Debug("Daemon connection retry failed", "reason", transport.FailureReason(err), "backoff", wait)
 			}
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
-				return ctx.Err()
+			if err := waitHolding(ctx, wait, lines, stdinClosed, h); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if errors.Is(err, errStdinClosed) {
+					return stdinGone()
+				}
+				return err
 			}
 			attempt++
 			continue
@@ -133,14 +252,25 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		connNum++
 		isReconnect := connNum > 1
 		logger.Info("Connected to daemon", "reconnected", isReconnect)
-		pending, err = runConnection(ctx, conn, lines, stdinDone, stdout, pending, cfg, logger, &hs, isReconnect)
+		// A message can pass its deadline between the last expiry check and now.
+		// No reader is running yet, so writing its error response is safe.
+		if err := h.expire(time.Now()); err != nil {
+			_ = conn.CloseNow()
+			return err
+		}
+		err = runConnection(ctx, conn, lines, stdinDone, stdinClosed, stdout, h, cfg, logger, &hs, isReconnect)
 		if closeErr := conn.CloseNow(); closeErr != nil {
 			logger.Debug("Daemon connection could not be closed cleanly")
 		}
 
-		if err == nil {
-			// stdin EOF — clean shutdown.
-			return nil
+		var sc *stdinClosedError
+		if errors.As(err, &sc) {
+			// stdin EOF is the shutdown signal. The client is gone, so a
+			// reader failure goes to the log only.
+			if sc.reader != nil {
+				logReaderAtShutdown(logger, sc.reader)
+			}
+			return stdinEnd(ctx, sc.scan)
 		}
 
 		// Check if context was cancelled during the connection.
@@ -148,28 +278,38 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			return ctx.Err()
 		}
 
+		// A broken stdout is not a daemon failure: redialing would only
+		// lose more replies.
+		var se *stdoutError
+		if errors.As(err, &se) {
+			return err
+		}
+
 		logger.Warn("Daemon connection interrupted; reconnecting", "reason", transport.FailureReason(err))
 	}
 }
 
 // runConnection runs a single connection lifecycle. It returns:
-//   - nil if stdin reached EOF (clean shutdown)
-//   - an error if the daemon disconnected or the connection failed
-//   - pending: any message consumed from lines but not successfully written
+//   - a *stdinClosedError if stdin reached EOF (shutdown; never nil), carrying
+//     the stdin scan error and any reader error that had already occurred
+//   - an error if the daemon disconnected or the connection failed; a write
+//     failure is joined with any concurrent reader failure
+//   - h keeps, at its front, any message consumed from lines but not written
 func runConnection(
 	ctx context.Context,
 	conn Conn,
-	lines <-chan []byte,
+	lines <-chan stamped,
 	stdinDone <-chan error,
+	stdinClosed <-chan struct{},
 	stdout io.Writer,
-	pending []byte,
+	h *held,
 	cfg Config,
 	logger *slog.Logger,
 	hs *handshake,
 	isReconnect bool,
-) ([]byte, error) {
-	connCtx, connCancel := context.WithCancel(ctx)
-	defer connCancel()
+) error {
+	connCtx, connCancel := context.WithCancelCause(ctx)
+	defer connCancel(nil)
 
 	readerDone := make(chan error, 1)
 	swallowCh := make(chan json.RawMessage, 1)
@@ -193,7 +333,7 @@ func runConnection(
 							return
 						}
 						logger.Debug("Daemon keepalive ping failed")
-						connCancel()
+						connCancel(fmt.Errorf("keepalive ping: %w", err))
 						return
 					}
 					logger.Debug("ping ok")
@@ -205,11 +345,14 @@ func runConnection(
 	// Reader goroutine: daemon -> stdout.
 	// Only this goroutine writes to stdout — no mutex needed.
 	go func() {
-		defer connCancel() // signal writer to stop on disconnect
+		defer connCancel(nil) // signal writer to stop on disconnect
 		for {
 			_, msg, err := conn.Read(connCtx)
 			if err != nil {
-				if connCtx.Err() != nil {
+				// Once the connection is cancelled, Read fails with the
+				// context error: that is the cancel, not a daemon failure.
+				// Any other error is real, even if it raced the cancel.
+				if cerr := connCtx.Err(); cerr != nil && errors.Is(err, cerr) {
 					readerDone <- nil
 					return
 				}
@@ -241,7 +384,7 @@ func runConnection(
 
 			_, writeErr := fmt.Fprintf(stdout, "%s\n", msg)
 			if writeErr != nil {
-				readerDone <- fmt.Errorf("writing to stdout: %w", writeErr)
+				readerDone <- &stdoutError{err: writeErr}
 				return
 			}
 		}
@@ -260,10 +403,10 @@ func runConnection(
 			case <-swallowCh:
 			default:
 			}
-			connCancel()
-			<-readerDone
+			werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialize: %w", err))
+			connCancel(nil)
 			logger.Info("Handshake replay finished", "outcome", "failure")
-			return pending, fmt.Errorf("writing replayed initialize: %w", err)
+			return errors.Join(werr, <-readerDone)
 		}
 		if hs.initialized != nil {
 			if err := conn.Write(connCtx, websocket.MessageText, hs.initialized); err != nil {
@@ -271,66 +414,70 @@ func runConnection(
 				case <-swallowCh:
 				default:
 				}
-				connCancel()
-				<-readerDone
+				werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialized: %w", err))
+				connCancel(nil)
 				logger.Info("Handshake replay finished", "outcome", "failure")
-				return pending, fmt.Errorf("writing replayed initialized: %w", err)
+				return errors.Join(werr, <-readerDone)
 			}
 		}
 		logger.Info("Handshake replay finished", "outcome", "success")
 	}
 
 	// Writer: channel -> daemon. Runs in this goroutine.
-	// First, retry any pending message from a previous failed write.
-	if pending != nil {
-		logger.Debug("retrying pending message", "size", len(pending))
-		if err := conn.Write(connCtx, websocket.MessageText, pending); err != nil {
-			connCancel()
-			<-readerDone
-			return pending, fmt.Errorf("writing pending to daemon: %w", err)
+	// First, send the messages held while no connection was up, in order.
+	for h.len() > 0 {
+		m := h.front()
+		logger.Debug("sending held message", "size", len(m.data))
+		if err := conn.Write(connCtx, websocket.MessageText, m.data); err != nil {
+			werr := writeFailure(connCtx, fmt.Errorf("writing held message to daemon: %w", err))
+			connCancel(nil)
+			return errors.Join(werr, <-readerDone)
 		}
-		hs.sniff(pending)
+		hs.sniff(m.data)
+		h.pop()
 	}
 
 	for {
 		select {
-		case line, ok := <-lines:
+		case m, ok := <-lines:
 			if !ok {
 				// Channel closed — stdin EOF.
 				// Cancel conn context to unblock the reader goroutine,
 				// then wait for it to exit.
-				connCancel()
-				<-readerDone
-				// Drain stdin error if present. On clean EOF, nothing
-				// was sent to stdinDone so the default branch fires.
-				// On scanner error, the send happens-before close(lines),
-				// so the buffered value is guaranteed visible here.
-				select {
-				case err := <-stdinDone:
-					if err != nil {
-						return nil, err
-					}
-				default:
-				}
-				return nil, nil
+				connCancel(nil)
+				// A reader that failed before the cancel (daemon read or
+				// stdout write) must not be lost, so its error travels in
+				// the stdinClosedError for the caller to log. EOF is the
+				// shutdown signal either way: the caller must not
+				// reconnect, because no client is left to receive replies.
+				rerr := <-readerDone
+				return &stdinClosedError{scan: scanResult(stdinDone), reader: rerr}
 			}
-			logger.Debug("stdin->daemon", "size", len(line))
-			if err := conn.Write(connCtx, websocket.MessageText, line); err != nil {
-				// Write failed — this line is pending for retry.
-				connCancel()
-				<-readerDone
-				return line, fmt.Errorf("writing to daemon: %w", err)
+			logger.Debug("stdin->daemon", "size", len(m.data))
+			if err := conn.Write(connCtx, websocket.MessageText, m.data); err != nil {
+				// Write failed — keep the message, with its arrival time, for retry.
+				h.requeue(m)
+				werr := writeFailure(connCtx, fmt.Errorf("writing to daemon: %w", err))
+				connCancel(nil)
+				return errors.Join(werr, <-readerDone)
 			}
 			// Sniff handshake frames so we can replay the latest on reconnect.
-			hs.sniff(line)
+			hs.sniff(m.data)
 
 		case <-connCtx.Done():
 			// Reader detected disconnect or parent context cancelled.
 			err := <-readerDone
-			if err != nil {
-				return nil, err
+			// Stdin may have closed in the same instant as the reader failed.
+			// Report that as the shutdown it is, not as a daemon failure.
+			select {
+			case <-stdinClosed:
+				return &stdinClosedError{scan: scanResult(stdinDone), reader: err}
+			default:
 			}
-			return nil, fmt.Errorf("connection lost: %w", connCtx.Err())
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("connection lost: %w", context.Cause(connCtx))
 		}
 	}
 }

@@ -53,7 +53,7 @@ The proxy is transparent — it doesn't know what MCP tools exist. JSON-RPC mess
 
 ## Go Standards
 
-- **Go 1.26+**. Module path: `github.com/punt-labs/mcp-proxy`.
+- **Go 1.27+**. Module path: `github.com/punt-labs/mcp-proxy`.
 - **No external dependencies** unless there is a strong reason. The proxy must be a static binary with minimal attack surface. If WebSocket is chosen, `github.com/coder/websocket` is acceptable — evaluate against DIY NDJSON over Unix socket first.
 - `github.com/punt-labs/punt-observe-go` provides the required shared observability stack (DES-018). Its pure-Go SQLite driver is used directly only by the end-to-end store assertions.
 - **Table-driven tests** with `testify/assert` and `testify/require`.

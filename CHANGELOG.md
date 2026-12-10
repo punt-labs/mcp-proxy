@@ -6,11 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A tool call made while the daemon is unreachable no longer waits without
+  limit. The proxy holds the message for at most the request timeout
+  (30 s by default), then answers the request with a JSON-RPC error
+  (code -32000, `mcp-proxy: daemon unreachable for 30s`) and keeps
+  retrying the connection. An expired notification, or a reply from
+  Claude Code to the daemon, is dropped and counted in a warning (DES-021).
+- The proxy exits when stdin closes even while the daemon is unreachable,
+  including when more than 64 messages were waiting and when a connection
+  attempt is in progress. Before, a proxy whose client exited during an
+  outage kept retrying the daemon forever.
+- A broken stdout ends the proxy. Before, it reconnected again and again
+  while every reply was lost.
+- Connection-failure warnings now say why: a keepalive timeout logs
+  `timeout`, a broken stdout `stdout_closed`, and a daemon that dies
+  `connection_reset`, `broken_pipe`, `connection_closed` or
+  `unexpected_eof`, where all of these logged `unclassified`. A daemon read error is no longer replaced by "context
+  canceled", and a reader failure at shutdown is logged.
+- Cancelling the proxy (SIGINT, SIGTERM) during an outage always reports
+  the cancellation instead of sometimes exiting as if stdin had closed.
+- Messages dropped because stdin closed during an outage are counted in a
+  warning; their content is never logged.
+
 ### Removed
 
 - The unused WebSocket error accessors and their write-only state in the mock daemon.
 
 ### Added
+
+- `--request-timeout <duration>` flag and `request_timeout` profile key set
+  how long a message waits for an unreachable daemon (default 30s). The
+  flag wins over the profile; zero, negative and empty values are
+  rejected, and `--version` does not combine with it.
 
 - An Ethos snapshot profile for the full Linux amd64 handoff gate, with a
   pinned offline runtime and a Go vulnerability database refreshed separately
@@ -49,6 +78,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Go toolchain bumped from go1.26.10 to go1.26.11, fixing standard-library
   advisory GO-2026-6859 (net/http `MaxBytesReader` header race) that
   `govulncheck` flags in the shipped binary.
+- Go moves to 1.27 (`go 1.27.0`, toolchain go1.27.5). Every module is
+  updated to its latest release, among them `coder/websocket` 1.8.14 →
+  1.8.16, `modernc.org/sqlite` 1.46.1 → 1.64.0, `spf13/cobra` 1.10.1 →
+  1.10.2, `punt-observe-go` to 2026-12-01, otel 1.47.0 → 1.48.0 and grpc
+  1.83.2 → 1.85.1. `golang.org/x/net` 0.60.0 → 0.65.0 clears GO-2026-6866
+  and GO-2026-6860, which `govulncheck` reported in a required module.
+- The lint tools move to releases that read Go 1.27 packages: staticcheck
+  0.7.0 → 0.8.2, golangci-lint 2.12.1 → 2.16.0, govulncheck 1.7.0 → 1.10.0.
+  staticcheck 0.7.0 failed `make check` under Go 1.27 ("export data version
+  5 is greater than maximum supported version 2").
 
 ## [0.5.0] - 2026-10-22
 
