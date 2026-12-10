@@ -164,7 +164,13 @@ func TestProxy_E2E_ConnectionRefused_Reconnects(t *testing.T) {
 	home := t.TempDir()
 	cmd := exec.CommandContext(ctx, bin, "ws://127.0.0.1:1/mcp")
 	cmd.Env = runtimeEnv(home)
-	cmd.Stdin = strings.NewReader("")
+	// Stdin stays open until the proxy is killed: stdin EOF is the shutdown
+	// signal, and a proxy that sees it first exits before its first dial.
+	pr, pw, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = pw.Close() }()
+	defer func() { _ = pr.Close() }()
+	cmd.Stdin = pr
 
 	stderr := &testutil.SafeBuffer{}
 	cmd.Stderr = stderr
