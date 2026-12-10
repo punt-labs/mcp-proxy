@@ -33,7 +33,7 @@ func runBounded(t *testing.T, stdin io.Reader, stdout io.Writer, dial DialFunc) 
 		return err
 	case <-time.After(2 * time.Second):
 		cancel()
-		t.Fatal("RunWithConfig did not return within 2s of stdin EOF")
+		require.FailNow(t, "RunWithConfig did not return within 2s of stdin EOF")
 		return nil
 	}
 }
