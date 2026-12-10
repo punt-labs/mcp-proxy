@@ -41,11 +41,11 @@ func (c *scriptConn) Ping(context.Context) error                                
 func (c *scriptConn) CloseNow() error                                            { return nil }
 
 // runOne runs one connection with fresh state and returns its error.
-func runOne(conn Conn, lines <-chan []byte, stdinClosed <-chan struct{}, stdout io.Writer, cfg Config) error {
+func runOne(conn Conn, lines <-chan stamped, stdinClosed <-chan struct{}, stdout io.Writer, cfg Config) error {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_, err := runConnection(
+	err := runConnection(
 		context.Background(), conn, lines, make(chan error, 1), stdinClosed,
-		stdout, nil, cfg, logger, &handshake{}, false,
+		stdout, newHeld(stdout), cfg, logger, &handshake{}, false,
 	)
 	return err
 }
@@ -65,7 +65,7 @@ func TestRunConnection_KeepaliveFailureKeepsCause(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := Config{PingInterval: 5 * time.Millisecond, PongTimeout: 5 * time.Millisecond}
 
-			err := runOne(&scriptConn{pingErr: tt.pingErr}, make(chan []byte), make(chan struct{}), io.Discard, cfg)
+			err := runOne(&scriptConn{pingErr: tt.pingErr}, make(chan stamped), make(chan struct{}), io.Discard, cfg)
 
 			require.ErrorIs(t, err, tt.pingErr)
 			assert.ErrorContains(t, err, "keepalive ping")
@@ -88,7 +88,7 @@ func TestRunConnection_ReadErrorAtCancelSurfaces(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lines := make(chan []byte)
+			lines := make(chan stamped)
 			close(lines) // stdin EOF: the writer cancels the connection
 
 			err := runOne(&scriptConn{readErr: tt.readErr}, lines, make(chan struct{}), io.Discard, Config{})
@@ -113,9 +113,16 @@ func TestRunConnection_ReaderFailureWithStdinClosed(t *testing.T) {
 	stdout := failWriter{onFail: func() { close(stdinClosed) }}
 
 	// lines stays open and empty, so only the cancel can end the writer.
-	err := runOne(newStallConn(0), make(chan []byte), stdinClosed, stdout, Config{})
+	err := runOne(newStallConn(0), make(chan stamped), stdinClosed, stdout, Config{})
 
 	var sc *stdinClosedError
 	require.ErrorAs(t, err, &sc)
 	assert.ErrorIs(t, sc.reader, errStdoutClosed)
+}
+
+func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// newHeld returns an empty held list with the default timeout.
+func newHeld(stdout io.Writer) *held {
+	return &held{timeout: DefaultRequestTimeout, stdout: stdout, logger: discardLogger()}
 }

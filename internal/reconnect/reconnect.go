@@ -42,6 +42,19 @@ type Config struct {
 	// PongTimeout is how long to wait for a pong response before
 	// declaring the daemon unresponsive and forcing a reconnect.
 	PongTimeout time.Duration
+
+	// RequestTimeout is how long a message from stdin is held while the
+	// daemon is unreachable. A request that outlives it is answered with a
+	// JSON-RPC error; a notification is dropped. Zero means
+	// DefaultRequestTimeout.
+	RequestTimeout time.Duration
+}
+
+func (c Config) requestTimeout() time.Duration {
+	if c.RequestTimeout <= 0 {
+		return DefaultRequestTimeout
+	}
+	return c.RequestTimeout
 }
 
 // backoff schedule: 250ms, 500ms, 1s, 2s, 4s, 5s (cap).
@@ -120,7 +133,7 @@ func Run(ctx context.Context, stdin io.Reader, stdout io.Writer, dial DialFunc, 
 
 // RunWithConfig is like Run but accepts explicit configuration.
 func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial DialFunc, cfg Config, logger *slog.Logger) error {
-	lines := make(chan []byte, 64)
+	lines := make(chan stamped, 64)
 
 	// Stdin goroutine: lives for the process lifetime.
 	// Reads lines, copies bytes, sends to channel. Closes channel on EOF.
@@ -143,7 +156,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			copy(line, raw)
 
 			select {
-			case lines <- line:
+			case lines <- stamped{data: line, at: time.Now()}:
 			case <-ctx.Done():
 				return
 			}
@@ -153,7 +166,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		}
 	}()
 
-	var pending []byte
+	h := &held{timeout: cfg.requestTimeout(), stdout: stdout, logger: logger}
 	var hs handshake
 	attempt := 0
 	connNum := 0
@@ -162,10 +175,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 	// The client is gone, so unsent messages are dropped; the log counts them,
 	// and never shows their content.
 	stdinGone := func() error {
-		n := len(lines)
-		if pending != nil {
-			n++
-		}
+		n := len(lines) + h.len()
 		if n > 0 && ctx.Err() == nil {
 			logger.Warn(fmt.Sprintf("stdin closed with %d messages undelivered; daemon unreachable", n))
 		}
@@ -184,10 +194,14 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		default:
 		}
 
-		conn, err := dialUntilStdinCloses(ctx, dial, stdinClosed)
+		conn, err := dialHolding(ctx, dial, lines, stdinClosed, h)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			var se *stdoutError
+			if errors.As(err, &se) {
+				return err
 			}
 			if errors.Is(err, errStdinClosed) {
 				return stdinGone()
@@ -198,12 +212,14 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			} else {
 				logger.Debug("Daemon connection retry failed", "reason", transport.FailureReason(err), "backoff", wait)
 			}
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-stdinClosed:
-				return stdinGone()
+			if err := waitHolding(ctx, wait, lines, stdinClosed, h); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if errors.Is(err, errStdinClosed) {
+					return stdinGone()
+				}
+				return err
 			}
 			attempt++
 			continue
@@ -214,7 +230,13 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		connNum++
 		isReconnect := connNum > 1
 		logger.Info("Connected to daemon", "reconnected", isReconnect)
-		pending, err = runConnection(ctx, conn, lines, stdinDone, stdinClosed, stdout, pending, cfg, logger, &hs, isReconnect)
+		// A message can pass its deadline between the last expiry check and now.
+		// No reader is running yet, so writing its error response is safe.
+		if err := h.expire(time.Now()); err != nil {
+			_ = conn.CloseNow()
+			return err
+		}
+		err = runConnection(ctx, conn, lines, stdinDone, stdinClosed, stdout, h, cfg, logger, &hs, isReconnect)
 		if closeErr := conn.CloseNow(); closeErr != nil {
 			logger.Debug("Daemon connection could not be closed cleanly")
 		}
@@ -250,20 +272,20 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 //     the stdin scan error and any reader error that had already occurred
 //   - an error if the daemon disconnected or the connection failed; a write
 //     failure is joined with any concurrent reader failure
-//   - pending: any message consumed from lines but not successfully written
+//   - h keeps, at its front, any message consumed from lines but not written
 func runConnection(
 	ctx context.Context,
 	conn Conn,
-	lines <-chan []byte,
+	lines <-chan stamped,
 	stdinDone <-chan error,
 	stdinClosed <-chan struct{},
 	stdout io.Writer,
-	pending []byte,
+	h *held,
 	cfg Config,
 	logger *slog.Logger,
 	hs *handshake,
 	isReconnect bool,
-) ([]byte, error) {
+) error {
 	connCtx, connCancel := context.WithCancelCause(ctx)
 	defer connCancel(nil)
 
@@ -362,7 +384,7 @@ func runConnection(
 			connCancel(nil)
 			werr := fmt.Errorf("writing replayed initialize: %w", err)
 			logger.Info("Handshake replay finished", "outcome", "failure")
-			return pending, errors.Join(werr, <-readerDone)
+			return errors.Join(werr, <-readerDone)
 		}
 		if hs.initialized != nil {
 			if err := conn.Write(connCtx, websocket.MessageText, hs.initialized); err != nil {
@@ -373,27 +395,29 @@ func runConnection(
 				connCancel(nil)
 				werr := fmt.Errorf("writing replayed initialized: %w", err)
 				logger.Info("Handshake replay finished", "outcome", "failure")
-				return pending, errors.Join(werr, <-readerDone)
+				return errors.Join(werr, <-readerDone)
 			}
 		}
 		logger.Info("Handshake replay finished", "outcome", "success")
 	}
 
 	// Writer: channel -> daemon. Runs in this goroutine.
-	// First, retry any pending message from a previous failed write.
-	if pending != nil {
-		logger.Debug("retrying pending message", "size", len(pending))
-		if err := conn.Write(connCtx, websocket.MessageText, pending); err != nil {
+	// First, send the messages held while no connection was up, in order.
+	for h.len() > 0 {
+		m := h.front()
+		logger.Debug("sending held message", "size", len(m.data))
+		if err := conn.Write(connCtx, websocket.MessageText, m.data); err != nil {
 			connCancel(nil)
-			werr := fmt.Errorf("writing pending to daemon: %w", err)
-			return pending, errors.Join(werr, <-readerDone)
+			werr := fmt.Errorf("writing held message to daemon: %w", err)
+			return errors.Join(werr, <-readerDone)
 		}
-		hs.sniff(pending)
+		hs.sniff(m.data)
+		h.pop()
 	}
 
 	for {
 		select {
-		case line, ok := <-lines:
+		case m, ok := <-lines:
 			if !ok {
 				// Channel closed — stdin EOF.
 				// Cancel conn context to unblock the reader goroutine,
@@ -405,17 +429,18 @@ func runConnection(
 				// shutdown signal either way: the caller must not
 				// reconnect, because no client is left to receive replies.
 				rerr := <-readerDone
-				return nil, &stdinClosedError{scan: scanResult(stdinDone), reader: rerr}
+				return &stdinClosedError{scan: scanResult(stdinDone), reader: rerr}
 			}
-			logger.Debug("stdin->daemon", "size", len(line))
-			if err := conn.Write(connCtx, websocket.MessageText, line); err != nil {
-				// Write failed — this line is pending for retry.
+			logger.Debug("stdin->daemon", "size", len(m.data))
+			if err := conn.Write(connCtx, websocket.MessageText, m.data); err != nil {
+				// Write failed — keep the message, with its arrival time, for retry.
+				h.requeue(m)
 				connCancel(nil)
 				werr := fmt.Errorf("writing to daemon: %w", err)
-				return line, errors.Join(werr, <-readerDone)
+				return errors.Join(werr, <-readerDone)
 			}
 			// Sniff handshake frames so we can replay the latest on reconnect.
-			hs.sniff(line)
+			hs.sniff(m.data)
 
 		case <-connCtx.Done():
 			// Reader detected disconnect or parent context cancelled.
@@ -424,58 +449,13 @@ func runConnection(
 			// Report that as the shutdown it is, not as a daemon failure.
 			select {
 			case <-stdinClosed:
-				return nil, &stdinClosedError{scan: scanResult(stdinDone), reader: err}
+				return &stdinClosedError{scan: scanResult(stdinDone), reader: err}
 			default:
 			}
 			if err != nil {
-				return nil, err
+				return err
 			}
-			return nil, fmt.Errorf("connection lost: %w", context.Cause(connCtx))
+			return fmt.Errorf("connection lost: %w", context.Cause(connCtx))
 		}
 	}
-}
-
-// errStdinClosed reports that stdin closed while a dial was in flight.
-var errStdinClosed = errors.New("stdin closed during dial")
-
-type dialResult struct {
-	conn Conn
-	err  error
-}
-
-// dialUntilStdinCloses dials, and cancels the dial's context if stdin closes
-// first. Shutdown then does not wait for a dial with nobody left to serve, even
-// for a DialFunc that waits only on its context. It returns errStdinClosed in
-// that case, or ctx.Err() if ctx ends first.
-func dialUntilStdinCloses(ctx context.Context, dial DialFunc, stdinClosed <-chan struct{}) (Conn, error) {
-	dialCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	res := make(chan dialResult, 1)
-	go func() {
-		c, err := dial(dialCtx)
-		res <- dialResult{c, err}
-	}()
-
-	select {
-	case r := <-res:
-		return r.conn, r.err
-	case <-stdinClosed:
-		abandon(cancel, res)
-		return nil, errStdinClosed
-	case <-ctx.Done():
-		abandon(cancel, res)
-		return nil, ctx.Err()
-	}
-}
-
-// abandon cancels a dial nobody waits for, and closes its connection if the
-// dial completes anyway.
-func abandon(cancel context.CancelFunc, res <-chan dialResult) {
-	cancel()
-	go func() {
-		if r := <-res; r.conn != nil {
-			_ = r.conn.CloseNow()
-		}
-	}()
 }

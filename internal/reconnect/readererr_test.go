@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
@@ -103,7 +104,7 @@ func TestRunConnection_ReaderErrorSurfaces(t *testing.T) {
 		},
 		{
 			name: "pending message", failOn: 1, hs: func() *handshake { return &handshake{} },
-			pending: []byte(`{"id":5}`), wantWrite: "writing pending to daemon",
+			pending: []byte(`{"id":5}`), wantWrite: "writing held message to daemon",
 		},
 		{
 			name: "stdin line", failOn: 1, hs: func() *handshake { return &handshake{} },
@@ -117,9 +118,9 @@ func TestRunConnection_ReaderErrorSurfaces(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lines := make(chan []byte, 1)
+			lines := make(chan stamped, 1)
 			if tt.line != nil {
-				lines <- tt.line
+				lines <- stamped{data: tt.line, at: time.Now()}
 			}
 			stdout := failWriter{}
 			if tt.eof {
@@ -131,9 +132,13 @@ func TestRunConnection_ReaderErrorSurfaces(t *testing.T) {
 			stdinDone := make(chan error, 1)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-			_, err := runConnection(
+			h := newHeld(stdout)
+			if tt.pending != nil {
+				h.add(stamped{data: tt.pending, at: time.Now()})
+			}
+			err := runConnection(
 				context.Background(), newStallConn(tt.failOn), lines, stdinDone, make(chan struct{}),
-				stdout, tt.pending, Config{}, logger, tt.hs(), tt.isReconnect,
+				stdout, h, Config{}, logger, tt.hs(), tt.isReconnect,
 			)
 
 			require.Error(t, err)
