@@ -86,7 +86,7 @@ WebSocket requires a third-party Go library (`github.com/coder/websocket` — no
 ## DES-002: Session Identity — Process Tree Walking
 
 **Date:** 2026-03-11
-**Status:** SETTLED
+**Status:** SUPERSEDED by DES-022
 **Topic:** How the proxy identifies which Claude Code session spawned it
 
 Superseded by DES-022. The proxy reads `CLAUDE_CODE_SESSION_ID` and
@@ -355,7 +355,7 @@ The `internal/bridge` package remains unchanged — it's still the right primiti
 
 ### Design
 
-`mcp-proxy --health <url>` — dial with session key 0, close immediately, exit 0/1. Prints `mcp-proxy: ok` or `mcp-proxy: health check failed: <error>` to stderr. Timeout is `DialTimeout + 1s` (safety net beyond Dial's internal timeout).
+`mcp-proxy --health <url>` — dial with no session identity, close immediately, exit 0/1. Prints `mcp-proxy: ok` or `mcp-proxy: health check failed: <error>` to stderr. Timeout is `DialTimeout + 1s` (safety net beyond Dial's internal timeout).
 
 ### Why
 
