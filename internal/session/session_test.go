@@ -69,14 +69,30 @@ func TestFromEnvLogsEveryOmission(t *testing.T) {
 		wantLines []string
 		notLines  []string
 	}{
-		{"absent", map[string]string{},
-			[]string{"level=DEBUG", "variable=" + session.SessionVar + " reason=absent", "variable=" + session.RunVar + " reason=absent", "run=none session=absent"}, []string{"level=WARN"}},
-		{"empty", map[string]string{session.SessionVar: "", session.RunVar: ""},
-			[]string{"variable=" + session.SessionVar + " reason=empty", "variable=" + session.RunVar + " reason=empty"}, []string{"level=WARN"}},
-		{"invalid", map[string]string{session.SessionVar: "sec\nret", session.RunVar: "9"},
-			[]string{"level=WARN", "variable=" + session.SessionVar + " reason=invalid", "run=9 session=absent"}, []string{"sec"}},
-		{"declared", map[string]string{session.SessionVar: "uuid-value", session.RunVar: "9"},
-			[]string{"run=9 session=present"}, []string{"uuid-value", "reason="}},
+		{
+			"absent",
+			map[string]string{},
+			[]string{"level=DEBUG", "variable=" + session.SessionVar + " reason=absent", "variable=" + session.RunVar + " reason=absent", "run=none session=absent"},
+			[]string{"level=WARN"},
+		},
+		{
+			"empty",
+			map[string]string{session.SessionVar: "", session.RunVar: ""},
+			[]string{"variable=" + session.SessionVar + " reason=empty", "variable=" + session.RunVar + " reason=empty"},
+			[]string{"level=WARN"},
+		},
+		{
+			"invalid",
+			map[string]string{session.SessionVar: "sec\nret", session.RunVar: "9"},
+			[]string{"level=WARN", "variable=" + session.SessionVar + " reason=invalid", "run=9 session=absent"},
+			[]string{"sec"},
+		},
+		{
+			"declared",
+			map[string]string{session.SessionVar: "uuid-value", session.RunVar: "9"},
+			[]string{"run=9 session=present"},
+			[]string{"uuid-value", "reason="},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
