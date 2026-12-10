@@ -952,10 +952,14 @@ A held message waits at most `request_timeout` (30 s by default; the
 `--request-timeout` flag or the profile's `request_timeout` key, flag first).
 When it passes that deadline:
 
-- A request (it has an `id`) is answered on stdout with a JSON-RPC error for
-  that `id`, code -32000, message `mcp-proxy: daemon unreachable for <duration>`.
-- A notification (no `id`) is dropped, and the drop is logged at Warn with a
-  count.
+- A request (it has a `method` and an `id`) is answered on stdout with a
+  JSON-RPC error for that `id`, code -32000, message
+  `mcp-proxy: daemon unreachable for <duration>`.
+- A notification (a `method`, no `id`) is dropped, and the drop is logged at
+  Warn with a count.
+- A response (an `id`, no `method`: Claude Code answering a request the
+  daemon sent) is dropped and counted the same way. An error reply would go
+  to Claude Code, which did not ask for one.
 
 The proxy keeps running and keeps retrying the connection with the DES-009
 backoff. The retry itself has no limit; only each message's wait does.

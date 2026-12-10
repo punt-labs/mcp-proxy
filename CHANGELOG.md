@@ -8,18 +8,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- The proxy exits when stdin closes even while the daemon is unreachable.
-  Before, a proxy whose client exited during an outage kept retrying the
-  daemon forever.
-- When a connection ends, a failure of the daemon-to-stdout reader is no
-  longer dropped: it is joined to the write error the reconnect log
-  reports, or, on stdin close, logged as a warning before exit.
+- A tool call made while the daemon is unreachable no longer waits without
+  limit. The proxy holds the message for at most the request timeout
+  (30 s by default), then answers the request with a JSON-RPC error
+  (code -32000, `mcp-proxy: daemon unreachable for 30s`) and keeps
+  retrying the connection. An expired notification, or a reply from
+  Claude Code to the daemon, is dropped and counted in a warning (DES-021).
+- The proxy exits when stdin closes even while the daemon is unreachable,
+  including when more than 64 messages were waiting and when a connection
+  attempt is in progress. Before, a proxy whose client exited during an
+  outage kept retrying the daemon forever.
+- A broken stdout ends the proxy. Before, it reconnected again and again
+  while every reply was lost.
+- Connection-failure warnings now say why: a keepalive timeout logs
+  `timeout` and a broken stdout logs `stdout_closed`, where both logged
+  `unclassified`. A daemon read error is no longer replaced by "context
+  canceled", and a reader failure at shutdown is logged.
+- Cancelling the proxy (SIGINT, SIGTERM) during an outage always reports
+  the cancellation instead of sometimes exiting as if stdin had closed.
+- Messages dropped because stdin closed during an outage are counted in a
+  warning; their content is never logged.
 
 ### Removed
 
 - The unused WebSocket error accessors and their write-only state in the mock daemon.
 
 ### Added
+
+- `--request-timeout <duration>` flag and `request_timeout` profile key set
+  how long a message waits for an unreachable daemon (default 30s). The
+  flag wins over the profile; zero and negative values are rejected.
 
 - An Ethos snapshot profile for the full Linux amd64 handoff gate, with a
   pinned offline runtime and a Go vulnerability database refreshed separately
