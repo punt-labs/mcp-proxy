@@ -15,6 +15,7 @@ import (
 // TestNoProcessTreeWalk fails if the code that names the session imports
 // os/exec or calls os.Getppid: the session is declared, never discovered.
 func TestNoProcessTreeWalk(t *testing.T) {
+	var offenders []string
 	for _, dir := range []string{".", filepath.Join("..", "..", "cmd", "mcp-proxy")} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		require.NoError(t, err)
@@ -34,10 +35,11 @@ func TestNoProcessTreeWalk(t *testing.T) {
 					return true
 				}
 				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" && sel.Sel.Name == "Getppid" {
-					t.Errorf("%s calls os.Getppid", f)
+					offenders = append(offenders, f)
 				}
 				return true
 			})
 		}
 	}
+	assert.Empty(t, offenders, "files calling os.Getppid")
 }
