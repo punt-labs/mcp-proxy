@@ -84,7 +84,10 @@ func FailureReason(err error) string {
 	var invalid *InvalidURLError
 	var ca *CACertError
 	var auth *authorizationError
+	var classified interface{ FailureReason() string }
 	switch {
+	case errors.As(err, &classified):
+		return classified.FailureReason()
 	case errors.As(err, &refused):
 		return "connection_refused"
 	case errors.As(err, &timeout), errors.Is(err, context.DeadlineExceeded):

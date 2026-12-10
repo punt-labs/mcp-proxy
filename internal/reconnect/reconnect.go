@@ -77,6 +77,17 @@ func (e *stdinClosedError) Error() string {
 
 func (e *stdinClosedError) Unwrap() []error { return []error{e.scan, e.reader} }
 
+// stdoutError reports that a daemon reply could not be written to stdout. It
+// is fatal: a new connection cannot deliver replies to a client that is gone.
+type stdoutError struct{ err error }
+
+func (e *stdoutError) Error() string { return "writing to stdout: " + e.err.Error() }
+
+func (e *stdoutError) Unwrap() error { return e.err }
+
+// FailureReason lets transport.FailureReason classify the error.
+func (e *stdoutError) FailureReason() string { return "stdout_closed" }
+
 // Run bridges stdin/stdout to a daemon via the provided dial function, reconnecting
 // on daemon disconnect with exponential backoff. It returns nil on stdin EOF, even
 // while the daemon is unreachable, or an error if the context is cancelled.
@@ -192,6 +203,13 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			return ctx.Err()
 		}
 
+		// A broken stdout is not a daemon failure: redialing would only
+		// lose more replies.
+		var se *stdoutError
+		if errors.As(err, &se) {
+			return err
+		}
+
 		logger.Warn("Daemon connection interrupted; reconnecting", "reason", transport.FailureReason(err))
 	}
 }
@@ -287,7 +305,7 @@ func runConnection(
 
 			_, writeErr := fmt.Fprintf(stdout, "%s\n", msg)
 			if writeErr != nil {
-				readerDone <- fmt.Errorf("writing to stdout: %w", writeErr)
+				readerDone <- &stdoutError{err: writeErr}
 				return
 			}
 		}
