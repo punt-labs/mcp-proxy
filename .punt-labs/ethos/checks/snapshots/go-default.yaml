@@ -10,9 +10,9 @@ checks:
     runtime:
       platforms:
         linux-amd64:
-          bundle: mcp-proxy-handoff-linux-amd64-4a04d96634092b27310b9df58f1892877b8e416ed2318d3d971221713d726eed.tar.gz
-          sha256: "4a04d96634092b27310b9df58f1892877b8e416ed2318d3d971221713d726eed"
-          url: https://github.com/punt-labs/mcp-proxy/releases/download/handoff-runtime/mcp-proxy-handoff-linux-amd64-4a04d96634092b27310b9df58f1892877b8e416ed2318d3d971221713d726eed.tar.gz
+          bundle: mcp-proxy-handoff-linux-amd64-6431d4199e1ca6f9f79780ea37232d6dd946908dd839d23dd2f151780994c4cf.tar.gz
+          sha256: "6431d4199e1ca6f9f79780ea37232d6dd946908dd839d23dd2f151780994c4cf"
+          url: https://github.com/punt-labs/mcp-proxy/releases/download/handoff-runtime/mcp-proxy-handoff-linux-amd64-6431d4199e1ca6f9f79780ea37232d6dd946908dd839d23dd2f151780994c4cf.tar.gz
           path: ["{runtime}/go/bin", "{runtime}/node/bin"]
           env:
             CGO_ENABLED: "1"
