@@ -1,4 +1,4 @@
-.PHONY: help lint lint-strict vulncheck docs test test-e2e check format build install clean dist cover
+.PHONY: help lint lint-strict vulncheck docs test test-e2e test-claude check format build install clean dist cover
 
 VERSION ?= dev
 export VULNCHECK_DB ?= https://vuln.go.dev
@@ -26,6 +26,9 @@ test: ## Run tests with race detection
 
 test-e2e: build ## Run E2E tests (requires built binary)
 	go test -race -count=1 -tags=e2e ./internal/e2e/...
+
+test-claude: ## Run the real Claude Code against the real binary (needs claude and tmux; slow)
+	go test -tags claude -count=1 -v -timeout 10m ./internal/claudeaccept/
 
 check: lint lint-strict vulncheck docs test ## Run all quality gates
 
