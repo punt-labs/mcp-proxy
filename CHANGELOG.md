@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The proxy exits when stdin closes even while the daemon is unreachable.
+  Before, a proxy whose client exited during an outage kept retrying the
+  daemon forever.
+- When a connection ends, a failure of the daemon-to-stdout reader is no
+  longer dropped: it is joined to the write error the reconnect log
+  reports, or, on stdin close, logged as a warning before exit.
+
 ### Removed
 
 - The unused WebSocket error accessors and their write-only state in the mock daemon.
