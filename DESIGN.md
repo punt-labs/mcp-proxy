@@ -465,7 +465,7 @@ Methods use `hook/<EventName>` where `<EventName>` matches Claude Code's PascalC
 
 ### Session Identity
 
-Hook relay uses the same session identity as MCP bridge mode (DES-022): `?session_key=<CLAUDE_CODE_SESSION_ID>&run=<CLAUDE_PID>` on the WebSocket upgrade, each omitted when absent or unusable. The daemon uses this to route hook responses to the correct session's state. A hook's JSON payload also carries `session_id`; the proxy forwards it unchanged.
+Hook relay sends `?session_key=<CLAUDE_CODE_SESSION_ID>&run=<CLAUDE_PID>` on the WebSocket upgrade, each omitted when absent or unusable (DES-022). Unlike MCP bridge mode, which sends only `session_key`, a hook gets a current `CLAUDE_PID` from Claude Code. The daemon uses this to route hook responses to the correct session's state. A hook's JSON payload also carries `session_id`; the proxy forwards it unchanged.
 
 ### Stdin Payload Handling
 
@@ -1007,23 +1007,37 @@ covered here (PL-344).
 
 ### Design
 
-Claude Code sets two variables in the environment of every MCP server and
-hook it starts:
+Claude Code declares two variables, but not to every process it starts
+(observed below):
 
-- `CLAUDE_CODE_SESSION_ID`: the session, a UUID.
-- `CLAUDE_PID`: the process id of this Claude Code run.
+| Variable | MCP server (proxy mode) | Hook (`--hook` mode) |
+|----------|-------------------------|----------------------|
+| `CLAUDE_CODE_SESSION_ID`: the session, a UUID | set at start, not updated | set, current |
+| `CLAUDE_PID`: the process id of this Claude Code run | **not set** | set, current |
 
-The proxy reads both once at start and adds them to the WebSocket upgrade
-URL as `session_key=<CLAUDE_CODE_SESSION_ID>` and `run=<CLAUDE_PID>`. The
-reconnecting proxy and the hook relay send the same values. The values are
-sent as declared; the proxy does not parse or check them against anything.
-The daemon compares `run` for equality only: a new value for a known
-session is a new run.
+The proxy sends what its mode is given, read once at start, on the
+WebSocket upgrade URL:
+
+- Proxy mode: `session_key=<CLAUDE_CODE_SESSION_ID>`. It never reads
+  `CLAUDE_PID` and never sends `run`: the only `CLAUDE_PID` an MCP server
+  can see is one inherited from an outer Claude Code, which names the wrong
+  process.
+- Hook mode: `session_key=<CLAUDE_CODE_SESSION_ID>` and `run=<CLAUDE_PID>`.
+- `--health`: neither.
+
+Any `session_key` or `run` already in the daemon URL is removed first, so a
+URL or profile cannot stand in for an undeclared value. Values are sent as
+declared; the proxy does not parse them. The daemon compares `run` for
+equality only: a new value for a known session is a new run. A daemon learns
+the run from the SessionStart hook, which carries both values, and ties it
+to the MCP connection by session id.
 
 A variable that is absent or empty is left out of the URL. So is a value
-that holds a control character or is longer than 128 bytes. The proxy does
-not guess a substitute. A daemon that gets no `session_key` assigns its own
-handle (lux already does). An older Claude Code that sets neither variable
+that is longer than 128 bytes, is not valid UTF-8, or holds a control
+character, a Unicode format character, or U+2028/U+2029. Each omission is
+logged with its reason, never the value. The proxy does not guess a
+substitute. A daemon that gets no `session_key` assigns its own handle
+(lux already does). An older Claude Code that sets neither variable
 therefore gets one anonymous connection per proxy, which is what a second
 session would get anyway.
 
@@ -1047,18 +1061,23 @@ not the proxy: the next tool call stamped by the PreToolUse hook carries
 the new session id, and the daemon re-labels the connection (biff
 DES-064).
 
-### `CLAUDE_PID` is inherited
+### Where `CLAUDE_PID` is set
 
-In the same test, the probe's Claude Code was started from a shell inside
-another Claude Code. The probe server saw `CLAUDE_PID=84605`, the process
-id of the outer Claude Code, not its own parent (59060). No settings file
-or shell startup file sets the variable. Claude Code therefore keeps a
-`CLAUDE_PID` it inherits instead of setting its own, while it does set a
-fresh `CLAUDE_CODE_SESSION_ID`. A Claude Code started from inside another
-(a terminal opened from a session, a tmux server started from one) reports
-the outer run. The session id still separates the two sessions; only
-`run` is wrong. The proxy sends what it is given; a fix belongs in Claude
-Code or the standard (PL-2060).
+Observed on Claude Code 2.1.341 (2026-12-10) with the same probe server plus
+SessionStart and PreToolUse hooks that logged both variables:
+
+- Started from a shell inside another Claude Code, the probe server saw
+  `CLAUDE_PID=84605`: the outer Claude Code, not its own (59060).
+- Started with `CLAUDE_PID` removed from its environment, the probe server
+  saw no `CLAUDE_PID` at all, while its hooks saw `CLAUDE_PID=6302`, the
+  pid of their own Claude Code.
+- After `/clear`, the hooks saw the new session id in both the variable and
+  the payload, and the same `CLAUDE_PID`.
+
+So Claude Code sets `CLAUDE_PID` for hooks and not for MCP servers. In proxy
+mode the variable is either absent or inherited and wrong, which is why
+proxy mode does not read it. The standard (PL-2060) records the same.
+`make test-claude` repeats this observation against the real binary.
 
 ### Why
 
@@ -1079,6 +1098,9 @@ itself, so the proxy has no reason to infer it.
   (lux caps it at 64 characters; quarry, biff and vox do not read it), so
   changing its value breaks no reader, and two names for one thing would
   stay forever.
+- **Send `CLAUDE_PID` from proxy mode when it is present.** Claude Code
+  does not set it for MCP servers, so a present value was inherited from
+  an outer Claude Code and names the wrong run.
 
 ## Prior Art
 
