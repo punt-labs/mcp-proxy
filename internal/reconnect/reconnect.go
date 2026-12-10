@@ -101,6 +101,17 @@ func (e *stdoutError) Unwrap() error { return e.err }
 // FailureReason lets transport.FailureReason classify the error.
 func (e *stdoutError) FailureReason() string { return "stdout_closed" }
 
+// writeFailure joins into werr the reason connCtx was cancelled when something
+// other than our own cancel did it, such as the keepalive. Without it the write
+// fails with a bare context error and the log says "unclassified". Call it
+// before cancelling connCtx ourselves: the first cancel's cause is the one kept.
+func writeFailure(connCtx context.Context, werr error) error {
+	if cause := context.Cause(connCtx); cause != nil && cause != connCtx.Err() {
+		return errors.Join(werr, cause)
+	}
+	return werr
+}
+
 // scanResult returns the stdin scan error, if any. Call it only once stdin
 // has closed: on clean EOF nothing was sent to stdinDone, and on a scanner
 // error the send happens-before close(lines) and close(stdinClosed), so the
@@ -381,8 +392,8 @@ func runConnection(
 			case <-swallowCh:
 			default:
 			}
+			werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialize: %w", err))
 			connCancel(nil)
-			werr := fmt.Errorf("writing replayed initialize: %w", err)
 			logger.Info("Handshake replay finished", "outcome", "failure")
 			return errors.Join(werr, <-readerDone)
 		}
@@ -392,8 +403,8 @@ func runConnection(
 				case <-swallowCh:
 				default:
 				}
+				werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialized: %w", err))
 				connCancel(nil)
-				werr := fmt.Errorf("writing replayed initialized: %w", err)
 				logger.Info("Handshake replay finished", "outcome", "failure")
 				return errors.Join(werr, <-readerDone)
 			}
@@ -407,8 +418,8 @@ func runConnection(
 		m := h.front()
 		logger.Debug("sending held message", "size", len(m.data))
 		if err := conn.Write(connCtx, websocket.MessageText, m.data); err != nil {
+			werr := writeFailure(connCtx, fmt.Errorf("writing held message to daemon: %w", err))
 			connCancel(nil)
-			werr := fmt.Errorf("writing held message to daemon: %w", err)
 			return errors.Join(werr, <-readerDone)
 		}
 		hs.sniff(m.data)
@@ -435,8 +446,8 @@ func runConnection(
 			if err := conn.Write(connCtx, websocket.MessageText, m.data); err != nil {
 				// Write failed — keep the message, with its arrival time, for retry.
 				h.requeue(m)
+				werr := writeFailure(connCtx, fmt.Errorf("writing to daemon: %w", err))
 				connCancel(nil)
-				werr := fmt.Errorf("writing to daemon: %w", err)
 				return errors.Join(werr, <-readerDone)
 			}
 			// Sniff handshake frames so we can replay the latest on reconnect.
