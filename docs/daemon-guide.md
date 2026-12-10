@@ -62,10 +62,10 @@ Set `MCP_PROXY_PING_INTERVAL=0` to disable keepalive entirely (not recommended).
 
 ## Session Identity
 
-The proxy reads two variables Claude Code sets for every MCP server and hook it spawns, and sends them as query parameters on the WebSocket upgrade URL:
+The proxy reads what Claude Code declares in its environment and sends it as query parameters on the WebSocket upgrade URL:
 
-- `session_key` is `CLAUDE_CODE_SESSION_ID`, the Claude Code session id. It is an opaque string of at most 128 bytes. Do not parse it.
-- `run` is `CLAUDE_PID`. Compare it for equality only, and do not parse it as an integer.
+- `session_key` is `CLAUDE_CODE_SESSION_ID`, the Claude Code session id. It is an opaque string of at most 128 bytes. Do not parse it. It arrives on MCP connections and on hook connections.
+- `run` is `CLAUDE_PID`, the Claude Code process of a hook. Compare it for equality only, and do not parse it as an integer. It arrives only on hook connections (`/hook`). An MCP connection carries only `session_key`: Claude Code does not set `CLAUDE_PID` for MCP servers, so the proxy never reads it there. A daemon learns the run from the `SessionStart` hook, which carries both `session_key` and `run`.
 
 Either parameter may be absent: the proxy omits a variable that is unset, empty, longer than 128 bytes, or not valid UTF-8 free of control and format characters. It never guesses a replacement, and it drops any `session_key` or `run` that appears in the daemon URL itself. When `session_key` is missing, assign your own handle for the connection.
 
@@ -73,15 +73,21 @@ Either parameter may be absent: the proxy omits a variable that is unset, empty,
 func handleWebSocket(w http.ResponseWriter, r *http.Request) {
     q := r.URL.Query()
     sessionKey := q.Get("session_key") // opaque; empty when absent
-    run := q.Get("run")                // equality only; empty when absent
     if sessionKey == "" {
         sessionKey = newHandle() // the daemon's own handle for this connection
     }
-    _ = run
+    // q.Get("run") is empty here: MCP connections never carry it.
+}
+
+func handleHook(w http.ResponseWriter, r *http.Request) {
+    q := r.URL.Query()
+    sessionKey := q.Get("session_key") // opaque; empty when absent
+    run := q.Get("run")                // equality only; empty when absent
+    // ...
 }
 ```
 
-The proxy reads both values once, at start. After `/clear` the connection keeps the old session id; the current one arrives with the hook-stamped tool call. `CLAUDE_PID` is inherited when one Claude Code is started inside another (DES-022), so `run` alone does not tell the two apart.
+The proxy reads the session once, at start. After `/clear` the MCP connection keeps the old session id; the current one arrives with the hook-stamped tool call. Each hook connection reads its own environment, so its `run` is current. `CLAUDE_PID` is inherited when one Claude Code is started inside another (DES-022), so a daemon should not treat `run` as proof of which Claude Code it came from.
 
 ## Authentication
 

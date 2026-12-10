@@ -45,7 +45,7 @@ func runProxy(rawURL string, extraHeaders map[string]string, caCert string, requ
 	go forceExitOnSecondSignal(ctx, stderr)
 
 	dialLogger := logger.With("component", toolName+".transport")
-	id := session.FromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
+	id := session.ProxyFromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
 	dial := func(dialCtx context.Context) (reconnect.Conn, error) {
 		conn, err := transport.Dial(dialCtx, rawURL, id, extraHeaders, caCert, dialLogger)
 		if err != nil {
@@ -67,7 +67,7 @@ func runProxy(rawURL string, extraHeaders map[string]string, caCert string, requ
 
 // runHook does the one-shot hook relay.
 func runHook(rawURL, event string, async bool, extraHeaders map[string]string, caCert string, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
-	id := session.FromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
+	id := session.HookFromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
 	logger.Debug("Preparing hook relay", "async", async)
 
 	u, err := url.Parse(rawURL)

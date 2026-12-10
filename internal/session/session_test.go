@@ -18,7 +18,7 @@ func lookup(env map[string]string) func(string) (string, bool) {
 	}
 }
 
-func TestFromEnv(t *testing.T) {
+func TestHookFromEnv(t *testing.T) {
 	tests := []struct {
 		name string
 		env  map[string]string
@@ -47,22 +47,22 @@ func TestFromEnv(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, session.FromEnv(lookup(tt.env), logger))
+			assert.Equal(t, tt.want, session.HookFromEnv(lookup(tt.env), logger))
 		})
 	}
 }
 
-func TestFromEnvLogsRejectionByNameNotValue(t *testing.T) {
+func TestHookFromEnvLogsRejectionByNameNotValue(t *testing.T) {
 	var buf strings.Builder
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	session.FromEnv(lookup(map[string]string{session.SessionVar: "secret\nvalue"}), logger)
+	session.HookFromEnv(lookup(map[string]string{session.SessionVar: "secret\nvalue"}), logger)
 
 	assert.Contains(t, buf.String(), session.SessionVar)
 	assert.NotContains(t, buf.String(), "secret")
 }
 
-func TestFromEnvLogsEveryOmission(t *testing.T) {
+func TestHookFromEnvLogsEveryOmission(t *testing.T) {
 	tests := []struct {
 		name      string
 		env       map[string]string
@@ -98,7 +98,7 @@ func TestFromEnvLogsEveryOmission(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf strings.Builder
 			logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			session.FromEnv(lookup(tt.env), logger)
+			session.HookFromEnv(lookup(tt.env), logger)
 			for _, w := range tt.wantLines {
 				assert.Contains(t, buf.String(), w)
 			}
@@ -107,4 +107,46 @@ func TestFromEnvLogsEveryOmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProxyFromEnv(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+		want session.Identity
+	}{
+		{"both declared, run ignored", map[string]string{session.SessionVar: "abc-123", session.RunVar: "4101"}, session.Identity{Session: "abc-123"}},
+		{"run only", map[string]string{session.RunVar: "4101"}, session.Identity{}},
+		{"session only", map[string]string{session.SessionVar: "abc-123"}, session.Identity{Session: "abc-123"}},
+		{"neither", map[string]string{}, session.Identity{}},
+		{"empty session", map[string]string{session.SessionVar: ""}, session.Identity{}},
+		{"unusable session", map[string]string{session.SessionVar: "a\nb", session.RunVar: "4101"}, session.Identity{}},
+		{"oversized session", map[string]string{session.SessionVar: strings.Repeat("a", 129)}, session.Identity{}},
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, session.ProxyFromEnv(lookup(tt.env), logger))
+		})
+	}
+}
+
+// TestProxyFromEnvNeverMentionsRun checks that the proxy neither reads nor
+// logs CLAUDE_PID, whatever it holds, including a value a hook would reject.
+func TestProxyFromEnvNeverMentionsRun(t *testing.T) {
+	var buf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	reads := map[string]int{}
+	counting := func(k string) (string, bool) {
+		reads[k]++
+		return map[string]string{session.SessionVar: "uuid-value", session.RunVar: "bad\nvalue"}[k], true
+	}
+
+	session.ProxyFromEnv(counting, logger)
+
+	assert.Zero(t, reads[session.RunVar])
+	assert.NotContains(t, buf.String(), session.RunVar)
+	assert.NotContains(t, buf.String(), "run=")
+	assert.Contains(t, buf.String(), "session=present")
+	assert.NotContains(t, buf.String(), "uuid-value")
 }

@@ -70,9 +70,9 @@ func TestProxy_E2E_DeclaredSessionsAreDistinct(t *testing.T) {
 	b := proxyQuery(t, bin, "9d2e-session-b", "4102")
 
 	assert.Equal(t, "6f1c-session-a", a.Get("session_key"))
-	assert.Equal(t, "4101", a.Get("run"))
+	assert.False(t, a.Has("run"), "query: %v", a)
 	assert.Equal(t, "9d2e-session-b", b.Get("session_key"))
-	assert.Equal(t, "4102", b.Get("run"))
+	assert.False(t, b.Has("run"), "query: %v", b)
 }
 
 func TestProxy_E2E_UndeclaredSessionIsOmitted(t *testing.T) {
@@ -196,12 +196,13 @@ func TestProxy_E2E_ReconnectKeepsDeclaredIdentity(t *testing.T) {
 	require.GreaterOrEqual(t, len(qs), 2)
 	for _, q := range qs[:2] {
 		assert.Equal(t, "6f1c-session-a", q.Get("session_key"))
-		assert.Equal(t, "4101", q.Get("run"))
+		assert.False(t, q.Has("run"), "query: %v", q)
 	}
 }
 
 // TestSession_E2E_LogsUnderSessionComponent checks that proxy and hook modes
-// log the declared identity under the same component, without the session id.
+// log the declared identity under the same component, without the session id,
+// and that only hook mode mentions the run.
 func TestSession_E2E_LogsUnderSessionComponent(t *testing.T) {
 	bin := binaryPath(t)
 	d := testutil.NewMockDaemon()
@@ -211,9 +212,14 @@ func TestSession_E2E_LogsUnderSessionComponent(t *testing.T) {
 		name string
 		args []string
 		in   string
+
+		wantLine string
+		logsRun  bool
 	}{
-		{"proxy", []string{d.URL()}, `{"jsonrpc":"2.0","method":"ping","id":1}` + "\n"},
-		{"hook", []string{d.BaseURL(), "--hook", "PreToolUse"}, `{"tool":"bash"}`},
+		{"proxy", []string{d.URL()}, `{"jsonrpc":"2.0","method":"ping","id":1}` + "\n",
+			"mcp-proxy.session: Declared session identity session=present", false},
+		{"hook", []string{d.BaseURL(), "--hook", "PreToolUse"}, `{"tool":"bash"}`,
+			"mcp-proxy.session: Declared session identity run=4101 session=present", true},
 	}
 	for _, m := range modes {
 		t.Run(m.name, func(t *testing.T) {
@@ -232,8 +238,24 @@ func TestSession_E2E_LogsUnderSessionComponent(t *testing.T) {
 			}
 			record, err := os.ReadFile(filepath.Join(home, ".punt-labs", "mcp-proxy", "logs", "mcp-proxy.log"))
 			require.NoError(t, err)
-			assert.Contains(t, string(record), "mcp-proxy.session: Declared session identity run=4101 session=present")
+			assert.Contains(t, string(record), m.wantLine)
+			if !m.logsRun {
+				assert.NotContains(t, string(record), "CLAUDE_PID")
+				assert.NotContains(t, string(record), "run=")
+			}
 			assert.NotContains(t, string(record), "6f1c-secret-id")
 		})
 	}
+}
+
+// TestProxy_E2E_NeverSendsRun checks that proxy mode ignores CLAUDE_PID: Claude
+// Code sets it for hooks only, so an MCP server sees it only when inherited
+// from an outer Claude Code, and then it names the wrong process.
+func TestProxy_E2E_NeverSendsRun(t *testing.T) {
+	bin := binaryPath(t)
+
+	q := proxyQuery(t, bin, "6f1c-session-a", "4101")
+
+	assert.Equal(t, "6f1c-session-a", q.Get("session_key"))
+	assert.False(t, q.Has("run"), "query: %v", q)
 }

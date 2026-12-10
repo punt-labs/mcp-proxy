@@ -1,5 +1,5 @@
 // Package session reads the session identity Claude Code declares in the
-// environment of every MCP server and hook it spawns.
+// environment of the MCP servers and hooks it spawns.
 package session
 
 import (
@@ -8,7 +8,8 @@ import (
 	"unicode/utf8"
 )
 
-// Environment variables Claude Code sets for the processes it spawns.
+// Environment variables Claude Code declares: the session for every process it
+// spawns, the run for hooks only.
 const (
 	SessionVar = "CLAUDE_CODE_SESSION_ID"
 	RunVar     = "CLAUDE_PID"
@@ -22,14 +23,25 @@ const MaxValueLen = 128
 // daemon then assigns its own handle. Nothing is guessed in its place.
 type Identity struct {
 	Session string // CLAUDE_CODE_SESSION_ID, sent as session_key
-	Run     string // CLAUDE_PID, sent as run
+	Run     string // CLAUDE_PID, sent as run on hook connections only
 }
 
-// FromEnv builds an Identity from lookup, which has the signature of
-// os.LookupEnv. Every omission is logged by variable name and reason, never
-// by value: an absent or empty variable at debug, an invalid one at warn.
-// It then logs once what will be sent.
-func FromEnv(lookup func(string) (string, bool), logger *slog.Logger) Identity {
+// ProxyFromEnv returns the identity for a proxy connection: the session only.
+// Claude Code sets CLAUDE_PID for hooks but not for MCP servers, where a value
+// is one inherited from an outer Claude Code and names the wrong process, so
+// the proxy neither reads nor logs it. Every omission is logged by variable
+// name and reason, never by value: an absent or empty variable at debug, an
+// invalid one at warn. It then logs once what will be sent.
+func ProxyFromEnv(lookup func(string) (string, bool), logger *slog.Logger) Identity {
+	id := Identity{Session: declared(lookup, SessionVar, logger)}
+	logger.Debug("Declared session identity", "session", presence(id.Session))
+	return id
+}
+
+// HookFromEnv returns the identity for a hook connection: the session and the
+// run, which for a hook is its own Claude Code process and stays current after
+// /clear. Logging is as for ProxyFromEnv, with the run value included.
+func HookFromEnv(lookup func(string) (string, bool), logger *slog.Logger) Identity {
 	id := Identity{
 		Session: declared(lookup, SessionVar, logger),
 		Run:     declared(lookup, RunVar, logger),
