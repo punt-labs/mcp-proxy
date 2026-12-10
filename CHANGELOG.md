@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Concurrent Claude Code sessions now reach the daemon with distinct
+  session keys. The proxy sends `session_key` from `CLAUDE_CODE_SESSION_ID`
+  instead of the process id of the topmost `claude` ancestor, which could
+  name several sessions with one key. `--hook` also sends a new `run`
+  parameter from `CLAUDE_PID`, which Claude Code sets for hooks and not for
+  MCP servers. An absent, empty or unusable value is left out of the URL,
+  and a `session_key` or `run` already in the daemon URL is removed. The
+  proxy no longer runs `ps` (DES-022).
+- `--health` no longer sends `session_key=0`.
+- A WebSocket upgrade rejected with an HTTP reply reports the status code.
 - A tool call made while the daemon is unreachable no longer waits without
   limit. The proxy holds the message for at most the request timeout
   (30 s by default), then answers the request with a JSON-RPC error

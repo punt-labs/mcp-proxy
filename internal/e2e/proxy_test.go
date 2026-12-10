@@ -112,36 +112,6 @@ func TestProxy_E2E_RequestResponse(t *testing.T) {
 	assert.JSONEq(t, `{"jsonrpc":"2.0","method":"ping","id":1}`, lines[0])
 }
 
-func TestProxy_E2E_SessionKey(t *testing.T) {
-	bin := binaryPath(t)
-	d := testutil.NewMockDaemon()
-	defer d.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cmd := runtimeCommand(t, ctx, bin, d.URL())
-	stdinPipe, err := cmd.StdinPipe()
-	require.NoError(t, err)
-
-	stdout := &testutil.SafeBuffer{}
-	stderr := &testutil.SafeBuffer{}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-
-	require.NoError(t, cmd.Start())
-
-	fmt.Fprintln(stdinPipe, `{"jsonrpc":"2.0","method":"ping","id":1}`)
-	require.True(t, waitForLines(stdout, 1, 5*time.Second), "timed out waiting for response")
-
-	stdinPipe.Close()
-	err = cmd.Wait()
-	assert.NoError(t, err, "stderr: %s", stderr.String())
-
-	sk := d.SessionKey()
-	assert.NotEmpty(t, sk, "session_key should be set on WebSocket upgrade")
-}
-
 func TestProxy_E2E_NoArgs(t *testing.T) {
 	bin := binaryPath(t)
 

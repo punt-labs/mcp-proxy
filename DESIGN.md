@@ -86,8 +86,11 @@ WebSocket requires a third-party Go library (`github.com/coder/websocket` — no
 ## DES-002: Session Identity — Process Tree Walking
 
 **Date:** 2026-03-11
-**Status:** SETTLED
+**Status:** SUPERSEDED by DES-022
 **Topic:** How the proxy identifies which Claude Code session spawned it
+
+Superseded by DES-022. The proxy reads `CLAUDE_CODE_SESSION_ID` and
+`CLAUDE_PID` from its environment and no longer reads the process tree.
 
 ### Design
 
@@ -352,7 +355,7 @@ The `internal/bridge` package remains unchanged — it's still the right primiti
 
 ### Design
 
-`mcp-proxy --health <url>` — dial with session key 0, close immediately, exit 0/1. Prints `mcp-proxy: ok` or `mcp-proxy: health check failed: <error>` to stderr. Timeout is `DialTimeout + 1s` (safety net beyond Dial's internal timeout).
+`mcp-proxy --health <url>` — dial with no session identity, close immediately, exit 0/1. Prints `mcp-proxy: ok` or `mcp-proxy: health check failed: <error>` to stderr. Timeout is `DialTimeout + 1s` (safety net beyond Dial's internal timeout).
 
 ### Why
 
@@ -462,7 +465,7 @@ Methods use `hook/<EventName>` where `<EventName>` matches Claude Code's PascalC
 
 ### Session Identity
 
-Hook relay inherits the same session identity mechanism as MCP bridge mode: process-tree walking to find the Claude Code PID, passed as `?session_key=<pid>` on the WebSocket upgrade. The daemon uses this to route hook responses to the correct session's state.
+Hook relay sends `?session_key=<CLAUDE_CODE_SESSION_ID>&run=<CLAUDE_PID>` on the WebSocket upgrade, each omitted when absent or unusable (DES-022). Unlike MCP bridge mode, which sends only `session_key`, a hook gets a current `CLAUDE_PID` from Claude Code. The daemon uses this to route hook responses to the correct session's state. A hook's JSON payload also carries `session_id`; the proxy forwards it unchanged.
 
 ### Stdin Payload Handling
 
@@ -993,6 +996,111 @@ specific failure and leaves the proxy ready for the next call.
 
 Messages already sent and unanswered when the daemon disconnects are not
 covered here (PL-344).
+
+## DES-022: Session and Run Come From Claude Code's Variables
+
+**Date:** 2026-12-10
+**Status:** SETTLED
+**Topic:** How the proxy tells the daemon which Claude Code session and run it serves
+**Supersedes:** DES-002
+**Standard:** punt-kit `standards/mcp-caller-identity.md` (PL-2060); biff DES-064; ethos DES-074
+
+### Design
+
+Claude Code declares two variables, but not to every process it starts
+(observed below):
+
+| Variable | MCP server (proxy mode) | Hook (`--hook` mode) |
+|----------|-------------------------|----------------------|
+| `CLAUDE_CODE_SESSION_ID`: the session, a UUID | set at start, not updated | set, current |
+| `CLAUDE_PID`: the process id of this Claude Code run | **not set** | set, current |
+
+The proxy sends what its mode is given, read once at start, on the
+WebSocket upgrade URL:
+
+- Proxy mode: `session_key=<CLAUDE_CODE_SESSION_ID>`. It never reads
+  `CLAUDE_PID` and never sends `run`: the only `CLAUDE_PID` an MCP server
+  can see is one inherited from an outer Claude Code, which names the wrong
+  process.
+- Hook mode: `session_key=<CLAUDE_CODE_SESSION_ID>` and `run=<CLAUDE_PID>`.
+- `--health`: neither.
+
+Any `session_key` or `run` already in the daemon URL is removed first, so a
+URL or profile cannot stand in for an undeclared value. Values are sent as
+declared; the proxy does not parse them. The daemon compares `run` for
+equality only: a new value for a known session is a new run. A daemon learns
+the run from the SessionStart hook, which carries both values, and ties it
+to the MCP connection by session id.
+
+A variable that is absent or empty is left out of the URL. So is a value
+that is longer than 128 bytes, is not valid UTF-8, or holds a control
+character, a Unicode format character, or U+2028/U+2029. Each omission is
+logged with its reason, never the value. The proxy does not guess a
+substitute. A daemon that gets no `session_key` assigns its own handle
+(lux already does). An older Claude Code that sets neither variable
+therefore gets one anonymous connection per proxy, which is what a second
+session would get anyway.
+
+Nothing in the proxy reads the process tree.
+
+### After `/clear`
+
+Observed on Claude Code 2.1.341 (2026-12-10), with a stdio MCP server that
+logged its process id, its environment and every message:
+
+- The server started once, with `CLAUDE_CODE_SESSION_ID=a48d8d9a-…`.
+- After `/clear`, Claude Code wrote a new transcript, `39e60fe6-…`: a new
+  session id.
+- The next tool call went to the same server process (same pid), with no
+  new `initialize`. The server was not restarted and its environment still
+  named `a48d8d9a-…`.
+
+So the MCP connection survives `/clear`, and the proxy's `session_key`
+names the old session until the proxy restarts. The daemon corrects this,
+not the proxy: the next tool call stamped by the PreToolUse hook carries
+the new session id, and the daemon re-labels the connection (biff
+DES-064).
+
+### Where `CLAUDE_PID` is set
+
+Observed on Claude Code 2.1.341 (2026-12-10) with the same probe server plus
+SessionStart and PreToolUse hooks that logged both variables:
+
+- Started from a shell inside another Claude Code, the probe server saw
+  `CLAUDE_PID=84605`: the outer Claude Code, not its own (59060).
+- Started with `CLAUDE_PID` removed from its environment, the probe server
+  saw no `CLAUDE_PID` at all, while its hooks saw `CLAUDE_PID=6302`, the
+  pid of their own Claude Code.
+- After `/clear`, the hooks saw the new session id in both the variable and
+  the payload, and the same `CLAUDE_PID`.
+
+So Claude Code sets `CLAUDE_PID` for hooks and not for MCP servers. In proxy
+mode the variable is either absent or inherited and wrong, which is why
+proxy mode does not read it. The standard (PL-2060) records the same.
+`make test-claude` repeats this observation against the real binary.
+
+### Why
+
+DES-002 named the session by the process id of the topmost `claude`
+ancestor, found by parsing `ps`. ethos DES-074 measured that walk giving
+one key to six concurrent sessions, because several sessions can share
+one topmost `claude` process. The walk also costs a `ps` fork at every
+start and differs by platform. Claude Code now declares the session
+itself, so the proxy has no reason to infer it.
+
+### Rejected
+
+- **Fall back to the process-tree walk when the variables are absent.** It
+  is the wrong answer DES-074 measured, and a wrong label is worse than no
+  label: it merges two sessions on the daemon.
+- **Keep the PID as `session_key` and add the session id as a new
+  parameter.** Every consumer treats `session_key` as an opaque string
+  (lux caps it at 64 characters; quarry, biff and vox do not read it), so
+  changing its value breaks no reader, and two names for one thing would
+  stay forever.
+- **Send `CLAUDE_PID` from proxy mode when it is present.** Claude Code
+  does not set it for MCP servers, so a present value was inherited from
+  an outer Claude Code and names the wrong run.
 
 ## Prior Art
 

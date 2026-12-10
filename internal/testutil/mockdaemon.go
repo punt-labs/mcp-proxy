@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -26,6 +27,7 @@ type MockDaemon struct {
 
 	mu             sync.Mutex
 	sessionKey     string
+	queries        []url.Values
 	authHeader     string
 	upgradeHeaders http.Header
 	received       [][]byte
@@ -69,6 +71,24 @@ func (d *MockDaemon) SessionKey() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.sessionKey
+}
+
+// Queries returns the URL query of every connection upgrade, in arrival order.
+// Unlike SessionKey and Run, it tells an omitted parameter from an empty one.
+func (d *MockDaemon) Queries() []url.Values {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]url.Values, len(d.queries))
+	copy(out, d.queries)
+	return out
+}
+
+// recordUpgrade stores what the upgrade request declared about its session.
+// The caller holds d.mu.
+func (d *MockDaemon) recordUpgrade(r *http.Request) {
+	q := r.URL.Query()
+	d.sessionKey = q.Get("session_key")
+	d.queries = append(d.queries, q)
 }
 
 // AuthHeader returns the Authorization header received on the last connection upgrade.
@@ -149,7 +169,7 @@ func (d *MockDaemon) CloseConn() {
 
 func (d *MockDaemon) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
-	d.sessionKey = r.URL.Query().Get("session_key")
+	d.recordUpgrade(r)
 	d.authHeader = r.Header.Get("Authorization")
 	d.upgradeHeaders = r.Header.Clone()
 	d.mu.Unlock()
@@ -253,7 +273,7 @@ readLoop:
 // request with an id), then closes cleanly.
 func (d *MockDaemon) handleHook(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
-	d.sessionKey = r.URL.Query().Get("session_key")
+	d.recordUpgrade(r)
 	d.authHeader = r.Header.Get("Authorization")
 	d.upgradeHeaders = r.Header.Clone()
 	d.mu.Unlock()

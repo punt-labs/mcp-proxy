@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/punt-labs/mcp-proxy/internal/hook"
+	"github.com/punt-labs/mcp-proxy/internal/session"
 	"github.com/punt-labs/mcp-proxy/internal/testutil"
 	"github.com/punt-labs/mcp-proxy/internal/transport"
 	"github.com/stretchr/testify/assert"
@@ -29,7 +30,7 @@ func TestSyncRequestResponse(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 	defer conn.CloseNow()
@@ -56,7 +57,7 @@ func TestSyncErrorResponse(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 	defer conn.CloseNow()
@@ -80,7 +81,7 @@ func TestAsyncFireAndForget(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 	// No defer CloseNow — sendNotification does a graceful close.
@@ -136,7 +137,7 @@ func TestStdinPayloadPassthrough(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 	defer conn.CloseNow()
@@ -163,7 +164,7 @@ func TestEmptyStdin(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 	defer conn.CloseNow()
@@ -201,7 +202,7 @@ func TestEventNamePassthrough(t *testing.T) {
 			defer cancel()
 
 			logger := slog.New(slog.DiscardHandler)
-			conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+			conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 			require.NoError(t, err)
 			conn.SetReadLimit(1024 * 1024)
 			defer conn.CloseNow()
@@ -238,7 +239,7 @@ func TestLargePayload(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 	defer conn.CloseNow()
@@ -266,7 +267,7 @@ func TestAsyncDeliveryGuarantee(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 
@@ -308,7 +309,7 @@ func TestNoEOFStdinDoesNotHang(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 	defer conn.CloseNow()
@@ -350,7 +351,7 @@ func TestEmptyStdinNoEOF(t *testing.T) {
 	defer cancel()
 
 	logger := slog.New(slog.DiscardHandler)
-	conn, err := transport.DialHook(ctx, d.HookURL(), 42, nil, "", logger)
+	conn, err := transport.DialHook(ctx, d.HookURL(), session.Identity{}, nil, "", logger)
 	require.NoError(t, err)
 	conn.SetReadLimit(1024 * 1024)
 	defer conn.CloseNow()
