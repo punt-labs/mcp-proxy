@@ -28,7 +28,7 @@ func runHealthCheck(ctx context.Context, rawURL string, extraHeaders map[string]
 	dialCtx, cancel := context.WithTimeout(ctx, transport.DialTimeout+time.Second)
 	defer cancel()
 
-	conn, err := transport.Dial(dialCtx, rawURL, 0, extraHeaders, caCert, logger.With("component", toolName+".transport"))
+	conn, err := transport.Dial(dialCtx, rawURL, session.Identity{}, extraHeaders, caCert, logger.With("component", toolName+".transport"))
 	if err != nil {
 		return fmt.Errorf("health check failed: %w", err)
 	}
@@ -44,10 +44,10 @@ func runProxy(rawURL string, extraHeaders map[string]string, caCert string, requ
 	defer cancel()
 	go forceExitOnSecondSignal(ctx, stderr)
 
-	sessionKey := session.FindSessionKey()
 	dialLogger := logger.With("component", toolName+".transport")
+	id := session.FromEnv(os.LookupEnv, dialLogger)
 	dial := func(dialCtx context.Context) (reconnect.Conn, error) {
-		conn, err := transport.Dial(dialCtx, rawURL, sessionKey, extraHeaders, caCert, dialLogger)
+		conn, err := transport.Dial(dialCtx, rawURL, id, extraHeaders, caCert, dialLogger)
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +67,7 @@ func runProxy(rawURL string, extraHeaders map[string]string, caCert string, requ
 
 // runHook does the one-shot hook relay.
 func runHook(rawURL, event string, async bool, extraHeaders map[string]string, caCert string, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
-	sessionKey := session.FindSessionKey()
+	id := session.FromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
 	logger.Debug("Preparing hook relay", "async", async)
 
 	u, err := url.Parse(rawURL)
@@ -83,7 +83,7 @@ func runHook(rawURL, event string, async bool, extraHeaders map[string]string, c
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), transport.DialTimeout+time.Second)
 	defer dialCancel()
 
-	conn, err := transport.DialHook(dialCtx, hookURL, sessionKey, extraHeaders, caCert, logger.With("component", toolName+".transport"))
+	conn, err := transport.DialHook(dialCtx, hookURL, id, extraHeaders, caCert, logger.With("component", toolName+".transport"))
 	if err != nil {
 		return err
 	}

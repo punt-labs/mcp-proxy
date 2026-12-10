@@ -1,101 +1,58 @@
-// Package session resolves the Claude Code session key from the process tree.
+// Package session reads the session identity Claude Code declares in the
+// environment of every MCP server and hook it spawns.
 package session
 
 import (
-	"os"
-	"os/exec"
-	"path"
-	"strconv"
-	"strings"
-	"sync"
+	"log/slog"
+	"unicode"
 )
 
-var (
-	cachedKey int
-	cacheOnce sync.Once
+// Environment variables Claude Code sets for the processes it spawns.
+const (
+	SessionVar = "CLAUDE_CODE_SESSION_ID"
+	RunVar     = "CLAUDE_PID"
 )
 
-// FindSessionKey returns the PID of the topmost claude ancestor process.
-// The result is cached for the lifetime of the process.
-// Falls back to os.Getppid() if no claude ancestor is found or ps fails.
-func FindSessionKey() int {
-	cacheOnce.Do(func() {
-		cachedKey = walkToTopmostClaude(os.Getpid(), readProcessTable)
-	})
-	return cachedKey
+// MaxValueLen is the longest value, in bytes, the proxy forwards.
+const MaxValueLen = 128
+
+// Identity is what Claude Code declared about the process that spawned us.
+// A field is empty when the variable was absent, empty or unusable; the
+// daemon then assigns its own handle. Nothing is guessed in its place.
+type Identity struct {
+	Session string // CLAUDE_CODE_SESSION_ID, sent as session_key
+	Run     string // CLAUDE_PID, sent as run
 }
 
-type processEntry struct {
-	ppid int
-	comm string
+// FromEnv builds an Identity from lookup, which has the signature of
+// os.LookupEnv. A rejected value is logged once at debug, by name only.
+func FromEnv(lookup func(string) (string, bool), logger *slog.Logger) Identity {
+	return Identity{
+		Session: declared(lookup, SessionVar, logger),
+		Run:     declared(lookup, RunVar, logger),
+	}
 }
 
-// walkToTopmostClaude walks upward from pid, returning the topmost claude ancestor.
-// The tableFn parameter allows injection of a mock process table for testing.
-func walkToTopmostClaude(pid int, tableFn func() (map[int]processEntry, error)) int {
-	fallback := os.Getppid()
-
-	table, err := tableFn()
-	if err != nil {
-		return fallback
+func declared(lookup func(string) (string, bool), name string, logger *slog.Logger) string {
+	v, ok := lookup(name)
+	if !ok || v == "" {
+		return ""
 	}
-
-	topmostClaude := 0
-	current := pid
-	visited := make(map[int]bool, 10)
-
-	for range 10 { // safety bound — process trees are shallow
-		if visited[current] {
-			break // cycle detected
-		}
-		visited[current] = true
-
-		entry, ok := table[current]
-		if !ok {
-			break
-		}
-		if isClaude(entry.comm) {
-			topmostClaude = current
-		}
-		if entry.ppid == current || entry.ppid == 0 {
-			break // reached init / root
-		}
-		current = entry.ppid
+	if !usable(v) {
+		logger.Debug("Ignoring declared session variable", "variable", name, "reason", "control_character_or_too_long")
+		return ""
 	}
-
-	if topmostClaude != 0 {
-		return topmostClaude
-	}
-	return fallback
+	return v
 }
 
-// readProcessTable runs ps and parses output into {pid: (ppid, comm)}.
-func readProcessTable() (map[int]processEntry, error) {
-	out, err := exec.Command("ps", "-eo", "pid=,ppid=,comm=").Output()
-	if err != nil {
-		return nil, err
+func usable(v string) bool {
+	if len(v) > MaxValueLen {
+		return false
 	}
-
-	table := make(map[int]processEntry)
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
+	for _, r := range v {
+		if unicode.IsControl(r) {
+			return false
 		}
-		pid, err1 := strconv.Atoi(fields[0])
-		ppid, err2 := strconv.Atoi(fields[1])
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		// comm may contain spaces (unlikely for our targets but handle it).
-		comm := strings.Join(fields[2:], " ")
-		table[pid] = processEntry{ppid: ppid, comm: comm}
 	}
-	return table, nil
-}
-
-// isClaude checks whether a comm value refers to a Claude Code process.
-// ps on macOS reports full paths; we match the basename.
-func isClaude(comm string) bool {
-	return path.Base(comm) == "claude"
+	return true
 }

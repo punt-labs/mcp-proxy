@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/punt-labs/mcp-proxy/internal/session"
 )
 
 // CACertError is returned when the CA certificate file cannot be read or
@@ -117,8 +119,8 @@ func FailureReason(err error) string {
 }
 
 // Dial connects to the daemon at rawURL with the MCP subprotocol,
-// passing sessionKey as a query parameter. Returns the WebSocket connection
-// or a typed error.
+// passing id as the session_key and run query parameters; an empty field is
+// omitted. Returns the WebSocket connection or a typed error.
 //
 // extraHeaders are merged into the HTTP upgrade request headers. They extend
 // (and may override) any headers already set by environment variables such as
@@ -126,23 +128,24 @@ func FailureReason(err error) string {
 //
 // caCertPath is the path to a PEM-encoded CA certificate for TLS verification.
 // Empty means use the system certificate pool.
-func Dial(ctx context.Context, rawURL string, sessionKey int, extraHeaders map[string]string, caCertPath string, logger *slog.Logger) (*websocket.Conn, error) {
-	return dial(ctx, rawURL, sessionKey, []string{"mcp"}, extraHeaders, caCertPath, logger)
+func Dial(ctx context.Context, rawURL string, id session.Identity, extraHeaders map[string]string, caCertPath string, logger *slog.Logger) (*websocket.Conn, error) {
+	return dial(ctx, rawURL, id, []string{"mcp"}, extraHeaders, caCertPath, logger)
 }
 
 // DialHook connects to the daemon at rawURL without any subprotocol,
-// passing sessionKey as a query parameter. Used for one-shot hook relay
+// passing id as the session_key and run query parameters; an empty field is
+// omitted. Used for one-shot hook relay
 // connections on the /hook endpoint.
 //
 // extraHeaders are merged into the HTTP upgrade request headers.
 //
 // caCertPath is the path to a PEM-encoded CA certificate for TLS verification.
 // Empty means use the system certificate pool.
-func DialHook(ctx context.Context, rawURL string, sessionKey int, extraHeaders map[string]string, caCertPath string, logger *slog.Logger) (*websocket.Conn, error) {
-	return dial(ctx, rawURL, sessionKey, nil, extraHeaders, caCertPath, logger)
+func DialHook(ctx context.Context, rawURL string, id session.Identity, extraHeaders map[string]string, caCertPath string, logger *slog.Logger) (*websocket.Conn, error) {
+	return dial(ctx, rawURL, id, nil, extraHeaders, caCertPath, logger)
 }
 
-func dial(ctx context.Context, rawURL string, sessionKey int, subprotocols []string, extraHeaders map[string]string, caCertPath string, logger *slog.Logger) (*websocket.Conn, error) {
+func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols []string, extraHeaders map[string]string, caCertPath string, logger *slog.Logger) (*websocket.Conn, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, &InvalidURLError{URL: rawURL, Err: err}
@@ -154,9 +157,13 @@ func dial(ctx context.Context, rawURL string, sessionKey int, subprotocols []str
 		return nil, &InvalidURLError{URL: rawURL, Err: fmt.Errorf("missing host")}
 	}
 
-	// Append session key to query parameters.
 	q := u.Query()
-	q.Set("session_key", fmt.Sprintf("%d", sessionKey))
+	if id.Session != "" {
+		q.Set("session_key", id.Session)
+	}
+	if id.Run != "" {
+		q.Set("run", id.Run)
+	}
 	u.RawQuery = q.Encode()
 
 	dialCtx, cancel := context.WithTimeout(ctx, DialTimeout)

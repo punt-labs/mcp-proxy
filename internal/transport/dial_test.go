@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/punt-labs/mcp-proxy/internal/session"
 	"github.com/punt-labs/mcp-proxy/internal/testutil"
 	"github.com/punt-labs/mcp-proxy/internal/transport"
 	"github.com/stretchr/testify/assert"
@@ -31,7 +32,7 @@ func TestDial_AuthorizationRejected(t *testing.T) {
 
 			var logs strings.Builder
 			logger := slog.New(slog.NewTextHandler(&logs, nil))
-			_, err := transport.Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), 0, nil, "", logger)
+			_, err := transport.Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), session.Identity{}, nil, "", logger)
 			require.Error(t, err)
 			assert.Equal(t, "authorization_rejected", transport.FailureReason(err))
 			assert.Empty(t, logs.String())
@@ -47,7 +48,7 @@ func TestDial_Success(t *testing.T) {
 	defer cancel()
 
 	logger := testutil.NewTestLogger(t).Logger
-	conn, err := transport.Dial(ctx, d.URL(), 12345, nil, "", logger)
+	conn, err := transport.Dial(ctx, d.URL(), session.Identity{Session: "12345"}, nil, "", logger)
 	require.NoError(t, err)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
@@ -64,7 +65,7 @@ func TestDial_BearerToken(t *testing.T) {
 	defer cancel()
 
 	logger := testutil.NewTestLogger(t).Logger
-	conn, err := transport.Dial(ctx, d.URL(), 12345, nil, "", logger)
+	conn, err := transport.Dial(ctx, d.URL(), session.Identity{Session: "12345"}, nil, "", logger)
 	require.NoError(t, err)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
@@ -79,7 +80,7 @@ func TestDial_NoBearerTokenByDefault(t *testing.T) {
 	defer cancel()
 
 	logger := testutil.NewTestLogger(t).Logger
-	conn, err := transport.Dial(ctx, d.URL(), 12345, nil, "", logger)
+	conn, err := transport.Dial(ctx, d.URL(), session.Identity{Session: "12345"}, nil, "", logger)
 	require.NoError(t, err)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
@@ -102,7 +103,7 @@ func TestDial_InvalidURL(t *testing.T) {
 			defer cancel()
 
 			logger := testutil.NewTestLogger(t).Logger
-			_, err := transport.Dial(ctx, tt.url, 1, nil, "", logger)
+			_, err := transport.Dial(ctx, tt.url, session.Identity{}, nil, "", logger)
 			var urlErr *transport.InvalidURLError
 			assert.ErrorAs(t, err, &urlErr)
 		})
@@ -115,7 +116,7 @@ func TestDial_ConnectionRefused(t *testing.T) {
 
 	logger := testutil.NewTestLogger(t).Logger
 	// Port 1 is almost certainly not listening.
-	_, err := transport.Dial(ctx, "ws://127.0.0.1:1/mcp", 1, nil, "", logger)
+	_, err := transport.Dial(ctx, "ws://127.0.0.1:1/mcp", session.Identity{}, nil, "", logger)
 	require.Error(t, err)
 
 	// Should be either ConnectionRefused or a generic dial error.
@@ -137,7 +138,7 @@ func TestDial_ExtraHeaders(t *testing.T) {
 	extra := map[string]string{
 		"X-Custom-Header": "my-value",
 	}
-	conn, err := transport.Dial(ctx, d.URL(), 1, extra, "", logger)
+	conn, err := transport.Dial(ctx, d.URL(), session.Identity{}, extra, "", logger)
 	require.NoError(t, err)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
@@ -157,7 +158,7 @@ func TestDial_ExtraHeaders_OverrideToken(t *testing.T) {
 	extra := map[string]string{
 		"Authorization": "Bearer config-token",
 	}
-	conn, err := transport.Dial(ctx, d.URL(), 1, extra, "", logger)
+	conn, err := transport.Dial(ctx, d.URL(), session.Identity{}, extra, "", logger)
 	require.NoError(t, err)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
@@ -171,7 +172,7 @@ func TestDial_Timeout(t *testing.T) {
 
 	logger := testutil.NewTestLogger(t).Logger
 	// Non-routable address to trigger timeout.
-	_, err := transport.Dial(ctx, "ws://192.0.2.1:9999/mcp", 1, nil, "", logger)
+	_, err := transport.Dial(ctx, "ws://192.0.2.1:9999/mcp", session.Identity{}, nil, "", logger)
 	require.Error(t, err)
 }
 
