@@ -124,6 +124,7 @@ The daemon URL is given as a positional argument or through `--config <profile>`
 | `mcp-proxy <url> --hook <event>` | Hook relay. Reads a JSON payload from stdin, sends it to the daemon's `/hook` endpoint as a JSON-RPC request with method `hook/<event>`, waits for the reply, and writes the result to stdout. A JSON-RPC error reply goes to stderr and the exit code is `1`. |
 | `mcp-proxy <url> --hook --async <event>` | Asynchronous hook relay. Sends the payload as a JSON-RPC notification (no reply expected) and closes the connection cleanly so the message is delivered before the proxy exits. |
 | `mcp-proxy --config <profile>` | Reads the URL, extra headers, and CA certificate from `~/.punt-labs/mcp-proxy/<profile>.toml`. Combines with any of the modes above. |
+| `mcp-proxy --request-timeout <duration> <url>` | Sets how long a message from stdin waits for an unreachable daemon (Go duration syntax, default `30s`; zero and negative values are rejected with exit `2`). A request still undelivered then gets a JSON-RPC error, code `-32000`, `mcp-proxy: daemon unreachable for <duration>`, with its original `id`. A notification is dropped and counted in the log. The proxy keeps retrying; the next request gets its own deadline. Overrides `request_timeout` in the profile. |
 | `mcp-proxy --version` or `mcp-proxy version` | Prints `mcp-proxy <version>` and exits `0`. |
 | `mcp-proxy --help` or `mcp-proxy -h` | Prints the full flag reference and exits `0`. |
 
@@ -156,6 +157,7 @@ This reads `~/.punt-labs/mcp-proxy/example.toml`:
 [example]
 url = "wss://daemon.example.com:8420/mcp"
 ca_cert = "/path/to/ca.pem"
+request_timeout = "30s"
 
 [example.headers]
 Authorization = "Bearer <token>"
@@ -163,6 +165,7 @@ Authorization = "Bearer <token>"
 
 - `url` is the daemon URL (`ws://` or `wss://`).
 - `ca_cert` is the path to a PEM CA certificate used to verify the daemon's TLS certificate. It applies only to `wss://` URLs; without it the system certificates are used.
+- `request_timeout` is how long a message waits for an unreachable daemon, as a Go duration string. It must be positive; the default is `30s`. `--request-timeout` on the command line takes precedence.
 - `[<profile>.headers]` lists extra HTTP headers sent when the connection opens. An `Authorization` header here overrides `MCP_PROXY_TOKEN`.
 
 The file must have `0600` permissions or stricter; the proxy exits with an error if it does not. If the file or the `[<profile>]` section is missing, the proxy uses `ws://localhost:8420/mcp`. A URL on the command line takes precedence over `url`; the headers and `ca_cert` still apply.

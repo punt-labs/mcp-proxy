@@ -39,7 +39,7 @@ func runHealthCheck(ctx context.Context, rawURL string, extraHeaders map[string]
 
 // runProxy runs the long-lived bridge. Signal handling is inside this
 // function, not at the cobra layer (DES-008).
-func runProxy(rawURL string, extraHeaders map[string]string, caCert string, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
+func runProxy(rawURL string, extraHeaders map[string]string, caCert string, requestTimeout time.Duration, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go forceExitOnSecondSignal(ctx, stderr)
@@ -56,10 +56,11 @@ func runProxy(rawURL string, extraHeaders map[string]string, caCert string, stdi
 	}
 
 	cfg := reconnect.Config{
-		PingInterval: envDuration("MCP_PROXY_PING_INTERVAL", 5*time.Second, logger),
-		PongTimeout:  envDuration("MCP_PROXY_PONG_TIMEOUT", 2*time.Second, logger),
+		PingInterval:   envDuration("MCP_PROXY_PING_INTERVAL", 5*time.Second, logger),
+		PongTimeout:    envDuration("MCP_PROXY_PONG_TIMEOUT", 2*time.Second, logger),
+		RequestTimeout: requestTimeout,
 	}
-	logger.Debug("config", "ping_interval", cfg.PingInterval, "pong_timeout", cfg.PongTimeout)
+	logger.Debug("config", "ping_interval", cfg.PingInterval, "pong_timeout", cfg.PongTimeout, "request_timeout", cfg.RequestTimeout)
 
 	return reconnect.RunWithConfig(ctx, stdin, stdout, dial, cfg, logger.With("component", toolName+".reconnect"))
 }

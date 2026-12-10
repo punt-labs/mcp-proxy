@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/punt-labs/mcp-proxy/internal/config"
 	"github.com/stretchr/testify/assert"
@@ -209,4 +210,36 @@ ca_cert = "/does/not/exist/ca.crt"
 	p, err := config.Load("quarry")
 	require.NoError(t, err)
 	assert.Equal(t, "/does/not/exist/ca.crt", p.CACert)
+}
+
+func TestLoad_RequestTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		want    time.Duration
+		wantErr string
+	}{
+		{"absent", `url = "ws://x/mcp"`, 0, ""},
+		{"seconds", `request_timeout = "45s"`, 45 * time.Second, ""},
+		{"minutes", `request_timeout = "2m"`, 2 * time.Minute, ""},
+		{"zero", `request_timeout = "0s"`, 0, "request_timeout"},
+		{"negative", `request_timeout = "-5s"`, 0, "request_timeout"},
+		{"not a duration", `request_timeout = "soon"`, 0, "request_timeout"},
+		{"not a string", `request_timeout = 30`, 0, "request_timeout"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setHome(t, writeConfig(t, "p", "[p]\n"+tt.body+"\n", 0o600))
+
+			prof, err := config.Load("p")
+
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, prof.RequestTimeout)
+		})
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -29,6 +30,9 @@ type Profile struct {
 	// CACert is the path to a PEM-encoded CA certificate used to verify
 	// TLS connections. Empty means use the system certificate pool.
 	CACert string
+	// RequestTimeout is how long a message waits for an unreachable daemon
+	// before it is answered with an error. Zero means the key was absent.
+	RequestTimeout time.Duration
 }
 
 // Telemetry holds user-owned settings separate from generated daemon profiles.
@@ -132,16 +136,25 @@ func Load(profile string) (Profile, error) {
 
 	// Decode the section directly into Profile.
 	type wireProfile struct {
-		URL     string            `toml:"url"`
-		Headers map[string]string `toml:"headers"`
-		CACert  string            `toml:"ca_cert"`
+		URL            string            `toml:"url"`
+		Headers        map[string]string `toml:"headers"`
+		CACert         string            `toml:"ca_cert"`
+		RequestTimeout string            `toml:"request_timeout"`
 	}
 	var wp wireProfile
 	if err := meta.PrimitiveDecode(prim, &wp); err != nil {
 		return Profile{}, fmt.Errorf("decoding [%s] section: %w", profile, err)
 	}
 
-	return Profile(wp), nil
+	p := Profile{URL: wp.URL, Headers: wp.Headers, CACert: wp.CACert}
+	if wp.RequestTimeout != "" {
+		d, err := time.ParseDuration(wp.RequestTimeout)
+		if err != nil || d <= 0 {
+			return Profile{}, fmt.Errorf("[%s] request_timeout must be a positive duration such as \"30s\"", profile)
+		}
+		p.RequestTimeout = d
+	}
+	return p, nil
 }
 
 func configPath(filename string) (string, error) {

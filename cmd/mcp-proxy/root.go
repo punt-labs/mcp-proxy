@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/punt-labs/mcp-proxy/internal/config"
+	"github.com/punt-labs/mcp-proxy/internal/reconnect"
 )
 
 // flags holds the parsed root-command flag state. Kept as a value type so
@@ -19,6 +21,11 @@ type flags struct {
 	hookEvent   string
 	hookAsync   bool
 	showVersion bool
+
+	// requestTimeoutSet records that --request-timeout was given, so that it
+	// beats the profile and only an explicit value is validated.
+	requestTimeout    time.Duration
+	requestTimeoutSet bool
 }
 
 // newRootCmd builds the root cobra command. stdin/out/err are captured so
@@ -46,6 +53,9 @@ daemon's /hook endpoint.`,
   mcp-proxy --config quarry --health
   mcp-proxy ws://localhost:8420 --hook PreToolUse < payload.json
   mcp-proxy --config quarry --hook --async SessionEnd < payload.json`,
+		PreRun: func(cmd *cobra.Command, _ []string) {
+			f.requestTimeoutSet = cmd.Flags().Changed("request-timeout")
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			configSet := cmd.Flags().Changed("config")
 			hookSet := cmd.Flags().Changed("hook")
@@ -62,6 +72,8 @@ daemon's /hook endpoint.`,
 		"Hook relay: send stdin as JSON-RPC hook/<event>")
 	fs.BoolVar(&f.hookAsync, "async", false,
 		"With --hook: send as notification, no response")
+	fs.DurationVar(&f.requestTimeout, "request-timeout", reconnect.DefaultRequestTimeout,
+		"How long a message waits for an unreachable daemon before it is answered with an error")
 	fs.BoolVar(&f.showVersion, "version", false,
 		"Print the version and exit")
 
@@ -133,6 +145,10 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 		return &usageError{msg: "--async requires --hook"}
 	}
 
+	if f.requestTimeoutSet && f.requestTimeout <= 0 {
+		return &usageError{msg: "--request-timeout must be a positive duration, such as 30s"}
+	}
+
 	// pflag lets --config="" through silently; the old parser rejected it.
 	if f.profile == "" && configSet {
 		return &usageError{msg: "--config requires a non-empty profile name"}
@@ -186,7 +202,7 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 		case "hook":
 			return runHook(daemonURL, f.hookEvent, f.hookAsync, extraHeaders, caCert, stdin, stdout, stderr, logger)
 		default:
-			return runProxy(daemonURL, extraHeaders, caCert, stdin, stdout, stderr, logger)
+			return runProxy(daemonURL, extraHeaders, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
 		}
 	})
 }
@@ -202,6 +218,19 @@ func resolveURL(args []string, prof config.Profile) string {
 		return prof.URL
 	}
 	return config.DefaultURL
+}
+
+// resolveRequestTimeout applies the precedence: --request-timeout beats the
+// profile's request_timeout beats the default.
+func resolveRequestTimeout(f *flags, prof config.Profile) time.Duration {
+	switch {
+	case f.requestTimeoutSet:
+		return f.requestTimeout
+	case prof.RequestTimeout > 0:
+		return prof.RequestTimeout
+	default:
+		return reconnect.DefaultRequestTimeout
+	}
 }
 
 // helpTemplate produces plain-text --help output — no colour, no markdown,
