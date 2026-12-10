@@ -171,10 +171,13 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		default:
 		}
 
-		conn, err := dial(ctx)
+		conn, err := dialUntilStdinCloses(ctx, dial, stdinClosed)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if errors.Is(err, errStdinClosed) {
+				return stdinEnd(ctx, stdinResult())
 			}
 			wait := nextBackoff(attempt)
 			if attempt == 0 {
@@ -417,4 +420,49 @@ func runConnection(
 			return nil, fmt.Errorf("connection lost: %w", context.Cause(connCtx))
 		}
 	}
+}
+
+// errStdinClosed reports that stdin closed while a dial was in flight.
+var errStdinClosed = errors.New("stdin closed during dial")
+
+type dialResult struct {
+	conn Conn
+	err  error
+}
+
+// dialUntilStdinCloses dials, and cancels the dial's context if stdin closes
+// first. Shutdown then does not wait for a dial with nobody left to serve, even
+// for a DialFunc that waits only on its context. It returns errStdinClosed in
+// that case, or ctx.Err() if ctx ends first.
+func dialUntilStdinCloses(ctx context.Context, dial DialFunc, stdinClosed <-chan struct{}) (Conn, error) {
+	dialCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	res := make(chan dialResult, 1)
+	go func() {
+		c, err := dial(dialCtx)
+		res <- dialResult{c, err}
+	}()
+
+	select {
+	case r := <-res:
+		return r.conn, r.err
+	case <-stdinClosed:
+		abandon(cancel, res)
+		return nil, errStdinClosed
+	case <-ctx.Done():
+		abandon(cancel, res)
+		return nil, ctx.Err()
+	}
+}
+
+// abandon cancels a dial nobody waits for, and closes its connection if the
+// dial completes anyway.
+func abandon(cancel context.CancelFunc, res <-chan dialResult) {
+	cancel()
+	go func() {
+		if r := <-res; r.conn != nil {
+			_ = r.conn.CloseNow()
+		}
+	}()
 }
