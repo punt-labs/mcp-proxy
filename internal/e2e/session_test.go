@@ -99,3 +99,12 @@ func TestHook_E2E_DeclaredSession(t *testing.T) {
 	assert.Equal(t, "6f1c-session-a", qs[0].Get("session_key"))
 	assert.Equal(t, "4101", qs[0].Get("run"))
 }
+
+func TestProxy_E2E_UnusableDeclarationIsOmitted(t *testing.T) {
+	bin := binaryPath(t)
+
+	q := proxyQuery(t, bin, strings.Repeat("s", 129), "41\t01")
+
+	assert.False(t, q.Has("session_key"), "query: %v", q)
+	assert.False(t, q.Has("run"), "query: %v", q)
+}
