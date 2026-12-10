@@ -157,7 +157,11 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 		return nil, &InvalidURLError{URL: rawURL, Err: fmt.Errorf("missing host")}
 	}
 
+	// The daemon URL is configuration, not identity: drop any session_key or
+	// run it carries so only the declared identity can name the session.
 	q := u.Query()
+	q.Del("session_key")
+	q.Del("run")
 	if id.Session != "" {
 		q.Set("session_key", id.Session)
 	}
@@ -260,6 +264,10 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 			return nil, &ConnectionRefusedError{Addr: addr}
 		}
 
+		if resp != nil {
+			logger.Debug("Daemon dial failed", "reason", "upgrade_or_transport", "status", resp.StatusCode)
+			return nil, fmt.Errorf("dialing %s: HTTP status %d: %w", addr, resp.StatusCode, err)
+		}
 		logger.Debug("Daemon dial failed", "reason", "upgrade_or_transport")
 		return nil, fmt.Errorf("dialing %s: %w", addr, err)
 	}
