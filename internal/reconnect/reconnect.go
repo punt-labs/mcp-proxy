@@ -101,6 +101,17 @@ func (e *stdoutError) Unwrap() error { return e.err }
 // FailureReason lets transport.FailureReason classify the error.
 func (e *stdoutError) FailureReason() string { return "stdout_closed" }
 
+// logReaderAtShutdown logs the reader's failure when stdin closed. A stdout
+// failure is the client leaving, not a daemon fault.
+func logReaderAtShutdown(logger *slog.Logger, err error) {
+	var se *stdoutError
+	if errors.As(err, &se) {
+		logger.Warn("stdout closed at shutdown", "reason", transport.FailureReason(se))
+		return
+	}
+	logger.Warn("Daemon reader failed before stdin closed", "reason", transport.FailureReason(err))
+}
+
 // writeFailure joins into werr the reason connCtx was cancelled when something
 // other than our own cancel did it, such as the keepalive. Without it the write
 // fails with a bare context error and the log says "unclassified". Call it
@@ -257,7 +268,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			// stdin EOF is the shutdown signal. The client is gone, so a
 			// reader failure goes to the log only.
 			if sc.reader != nil {
-				logger.Warn("Daemon reader failed before stdin closed", "reason", transport.FailureReason(sc.reader))
+				logReaderAtShutdown(logger, sc.reader)
 			}
 			return stdinEnd(ctx, sc.scan)
 		}

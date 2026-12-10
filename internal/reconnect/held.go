@@ -166,7 +166,23 @@ func dialHolding(ctx context.Context, dial DialFunc, lines <-chan stamped, stdin
 		return nil, err
 	}
 	r := <-res
-	return r.conn, r.err
+	if r.err != nil {
+		return nil, r.err
+	}
+	// The dial and stdin's close can be ready together, and select picks one at
+	// random. A connection made after the client left must not be handed on:
+	// the caller would send it the held backlog.
+	select {
+	case <-stdinClosed:
+		_ = r.conn.CloseNow()
+		return nil, errStdinClosed
+	default:
+	}
+	if err := ctx.Err(); err != nil {
+		_ = r.conn.CloseNow()
+		return nil, err
+	}
+	return r.conn, nil
 }
 
 // waitHolding sleeps for d while hold keeps the outage's lines. It returns nil
