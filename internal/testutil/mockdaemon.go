@@ -27,7 +27,6 @@ type MockDaemon struct {
 
 	mu             sync.Mutex
 	sessionKey     string
-	run            string
 	queries        []url.Values
 	authHeader     string
 	upgradeHeaders http.Header
@@ -74,13 +73,6 @@ func (d *MockDaemon) SessionKey() string {
 	return d.sessionKey
 }
 
-// Run returns the run received on the last connection upgrade.
-func (d *MockDaemon) Run() string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.run
-}
-
 // Queries returns the URL query of every connection upgrade, in arrival order.
 // Unlike SessionKey and Run, it tells an omitted parameter from an empty one.
 func (d *MockDaemon) Queries() []url.Values {
@@ -96,7 +88,6 @@ func (d *MockDaemon) Queries() []url.Values {
 func (d *MockDaemon) recordUpgrade(r *http.Request) {
 	q := r.URL.Query()
 	d.sessionKey = q.Get("session_key")
-	d.run = q.Get("run")
 	d.queries = append(d.queries, q)
 }
 

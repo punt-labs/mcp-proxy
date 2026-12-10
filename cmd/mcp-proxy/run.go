@@ -45,7 +45,7 @@ func runProxy(rawURL string, extraHeaders map[string]string, caCert string, requ
 	go forceExitOnSecondSignal(ctx, stderr)
 
 	dialLogger := logger.With("component", toolName+".transport")
-	id := session.FromEnv(os.LookupEnv, dialLogger)
+	id := session.FromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
 	dial := func(dialCtx context.Context) (reconnect.Conn, error) {
 		conn, err := transport.Dial(dialCtx, rawURL, id, extraHeaders, caCert, dialLogger)
 		if err != nil {

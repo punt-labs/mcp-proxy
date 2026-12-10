@@ -5,6 +5,7 @@ package session
 import (
 	"log/slog"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Environment variables Claude Code sets for the processes it spawns.
@@ -25,32 +26,54 @@ type Identity struct {
 }
 
 // FromEnv builds an Identity from lookup, which has the signature of
-// os.LookupEnv. A rejected value is logged once at debug, by name only.
+// os.LookupEnv. Every omission is logged by variable name and reason, never
+// by value: an absent or empty variable at debug, an invalid one at warn.
+// It then logs once what will be sent.
 func FromEnv(lookup func(string) (string, bool), logger *slog.Logger) Identity {
-	return Identity{
+	id := Identity{
 		Session: declared(lookup, SessionVar, logger),
 		Run:     declared(lookup, RunVar, logger),
 	}
+	run := id.Run
+	if run == "" {
+		run = "none"
+	}
+	logger.Debug("Declared session identity", "run", run, "session", presence(id.Session))
+	return id
+}
+
+func presence(v string) string {
+	if v == "" {
+		return "absent"
+	}
+	return "present"
 }
 
 func declared(lookup func(string) (string, bool), name string, logger *slog.Logger) string {
 	v, ok := lookup(name)
-	if !ok || v == "" {
+	switch {
+	case !ok:
+		logger.Debug("Session variable omitted", "variable", name, "reason", "absent")
 		return ""
-	}
-	if !usable(v) {
-		logger.Debug("Ignoring declared session variable", "variable", name, "reason", "control_character_or_too_long")
+	case v == "":
+		logger.Debug("Session variable omitted", "variable", name, "reason", "empty")
+		return ""
+	case !usable(v):
+		logger.Warn("Session variable omitted", "variable", name, "reason", "invalid")
 		return ""
 	}
 	return v
 }
 
+// usable reports whether v is safe to forward: valid UTF-8, at most
+// MaxValueLen bytes, and free of control, format (such as U+202E or U+200B)
+// and line or paragraph separator (U+2028, U+2029) characters.
 func usable(v string) bool {
-	if len(v) > MaxValueLen {
+	if len(v) > MaxValueLen || !utf8.ValidString(v) {
 		return false
 	}
 	for _, r := range v {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
 			return false
 		}
 	}
