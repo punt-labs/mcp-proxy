@@ -129,6 +129,28 @@ func TestDial_URLQueryCannotForgeIdentity(t *testing.T) {
 	}
 }
 
+// TestDial_RedirectIsNotFollowed checks that a redirected upgrade is reported
+// as an HTTP status and the redirect target never receives a request.
+func TestDial_RedirectIsNotFollowed(t *testing.T) {
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/?session_key=forged", http.StatusFound)
+	}))
+	defer redirect.Close()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	_, err := transport.Dial(t.Context(), "ws"+strings.TrimPrefix(redirect.URL, "http"), session.Identity{Session: "real"}, nil, "", logger)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP status 302")
+	assert.Zero(t, targetHits)
+}
+
 func TestDial_UpgradeFailureReportsStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

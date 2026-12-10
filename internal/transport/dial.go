@@ -226,6 +226,15 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 		logger.Debug("ignoring ca_cert for non-TLS scheme", "scheme", u.Scheme)
 	}
 
+	// A redirect would re-send the upgrade without the identity rules above.
+	// Report it as an HTTP status instead of following it.
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = &http.Client{}
+	}
+	opts.HTTPClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
 	conn, resp, err := websocket.Dial(dialCtx, u.String(), opts)
 	if err != nil {
 		// coder/websocket returns a non-nil *http.Response when the HTTP upgrade
