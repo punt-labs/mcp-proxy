@@ -365,3 +365,52 @@ func TestHook_E2E_MissingEvent(t *testing.T) {
 	}
 	assert.Contains(t, stderr.String(), "Usage")
 }
+
+// TestProxy_E2E_UnreachableDaemonAnswersRequest checks that the built binary
+// answers a request that waits longer than the request timeout, with stdin held
+// open, whether the timeout comes from the flag or from the profile.
+func TestProxy_E2E_UnreachableDaemonAnswersRequest(t *testing.T) {
+	bin := binaryPath(t)
+	const want = `{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"mcp-proxy: daemon unreachable for 200ms"}}` + "\n"
+
+	tests := []struct {
+		name    string
+		args    []string
+		profile string
+	}{
+		{"flag", []string{"--request-timeout", "200ms", "ws://127.0.0.1:1/mcp"}, ""},
+		{"profile", []string{"--config", "p", "ws://127.0.0.1:1/mcp"}, "[p]\nrequest_timeout = \"200ms\"\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+
+			home := t.TempDir()
+			if tt.profile != "" {
+				dir := filepath.Join(home, ".punt-labs", "mcp-proxy")
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "p.toml"), []byte(tt.profile), 0o600))
+			}
+			cmd := exec.CommandContext(ctx, bin, tt.args...)
+			cmd.Env = runtimeEnv(home)
+			stdinPipe, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			stdout := &testutil.SafeBuffer{}
+			stderr := &testutil.SafeBuffer{}
+			cmd.Stdout = stdout
+			cmd.Stderr = stderr
+			require.NoError(t, cmd.Start())
+
+			_, err = fmt.Fprintln(stdinPipe, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{}}`)
+			require.NoError(t, err)
+
+			require.True(t, waitForLines(stdout, 1, 10*time.Second), "no answer; stdout %q stderr %q", stdout.String(), stderr.String())
+			assert.Equal(t, want, stdout.String())
+
+			// Stdin closing, not the outage, ends the proxy.
+			require.NoError(t, stdinPipe.Close())
+			assert.NoError(t, cmd.Wait(), "stderr: %s", stderr.String())
+		})
+	}
+}
