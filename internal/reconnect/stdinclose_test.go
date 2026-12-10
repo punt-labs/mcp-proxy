@@ -61,7 +61,6 @@ func TestRun_StdinEOFWithFailedReaderDoesNotRedial(t *testing.T) {
 	}}
 
 	err := runBounded(t, pr, stdout, dial)
-
 	// Stdin EOF and the stdout failure arrive together, and which the run
 	// reports first is a race. Either way it ends, and the failure is not lost.
 	if err != nil {

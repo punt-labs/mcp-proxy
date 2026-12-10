@@ -406,8 +406,12 @@ func TestResolveRequestTimeout(t *testing.T) {
 		{"default", flags{}, config.Profile{}, reconnect.DefaultRequestTimeout},
 		{"profile", flags{}, config.Profile{RequestTimeout: 45 * time.Second}, 45 * time.Second},
 		{"flag", flags{requestTimeout: 10 * time.Second, requestTimeoutSet: true}, config.Profile{}, 10 * time.Second},
-		{"flag beats profile", flags{requestTimeout: 10 * time.Second, requestTimeoutSet: true},
-			config.Profile{RequestTimeout: 45 * time.Second}, 10 * time.Second},
+		{
+			"flag beats profile",
+			flags{requestTimeout: 10 * time.Second, requestTimeoutSet: true},
+			config.Profile{RequestTimeout: 45 * time.Second},
+			10 * time.Second,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
