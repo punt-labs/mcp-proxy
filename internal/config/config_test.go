@@ -226,6 +226,7 @@ func TestLoad_RequestTimeout(t *testing.T) {
 		{"negative", `request_timeout = "-5s"`, 0, "request_timeout"},
 		{"not a duration", `request_timeout = "soon"`, 0, "request_timeout"},
 		{"not a string", `request_timeout = 30`, 0, "request_timeout"},
+		{"empty", `request_timeout = ""`, 0, "request_timeout"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -139,7 +139,7 @@ func Load(profile string) (Profile, error) {
 		URL            string            `toml:"url"`
 		Headers        map[string]string `toml:"headers"`
 		CACert         string            `toml:"ca_cert"`
-		RequestTimeout string            `toml:"request_timeout"`
+		RequestTimeout *string           `toml:"request_timeout"`
 	}
 	var wp wireProfile
 	if err := meta.PrimitiveDecode(prim, &wp); err != nil {
@@ -147,8 +147,10 @@ func Load(profile string) (Profile, error) {
 	}
 
 	p := Profile{URL: wp.URL, Headers: wp.Headers, CACert: wp.CACert}
-	if wp.RequestTimeout != "" {
-		d, err := time.ParseDuration(wp.RequestTimeout)
+	// A pointer tells an omitted key from an explicit empty string, which is
+	// invalid like any other bad value.
+	if wp.RequestTimeout != nil {
+		d, err := time.ParseDuration(*wp.RequestTimeout)
 		if err != nil || d <= 0 {
 			return Profile{}, fmt.Errorf("[%s] request_timeout must be a positive duration such as \"30s\"", profile)
 		}
