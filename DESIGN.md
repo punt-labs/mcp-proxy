@@ -89,6 +89,9 @@ WebSocket requires a third-party Go library (`github.com/coder/websocket` — no
 **Status:** SETTLED
 **Topic:** How the proxy identifies which Claude Code session spawned it
 
+Superseded by DES-022. The proxy reads `CLAUDE_CODE_SESSION_ID` and
+`CLAUDE_PID` from its environment and no longer reads the process tree.
+
 ### Design
 
 Parse `ps -eo pid=,ppid=,comm=`, walk upward from the proxy's PID, and return the PID of the **topmost** `claude` ancestor. Pass the session key as `?session_key=<pid>` on the WebSocket upgrade request.
@@ -993,6 +996,89 @@ specific failure and leaves the proxy ready for the next call.
 
 Messages already sent and unanswered when the daemon disconnects are not
 covered here (PL-344).
+
+## DES-022: Session and Run Come From Claude Code's Variables
+
+**Date:** 2026-12-10
+**Status:** SETTLED
+**Topic:** How the proxy tells the daemon which Claude Code session and run it serves
+**Supersedes:** DES-002
+**Standard:** punt-kit `standards/mcp-caller-identity.md` (PL-2060); biff DES-064; ethos DES-074
+
+### Design
+
+Claude Code sets two variables in the environment of every MCP server and
+hook it starts:
+
+- `CLAUDE_CODE_SESSION_ID`: the session, a UUID.
+- `CLAUDE_PID`: the process id of this Claude Code run.
+
+The proxy reads both once at start and adds them to the WebSocket upgrade
+URL as `session_key=<CLAUDE_CODE_SESSION_ID>` and `run=<CLAUDE_PID>`. The
+reconnecting proxy and the hook relay send the same values. The values are
+sent as declared; the proxy does not parse or check them against anything.
+The daemon compares `run` for equality only: a new value for a known
+session is a new run.
+
+A variable that is absent or empty is left out of the URL. So is a value
+that holds a control character or is longer than 128 bytes. The proxy does
+not guess a substitute. A daemon that gets no `session_key` assigns its own
+handle (lux already does). An older Claude Code that sets neither variable
+therefore gets one anonymous connection per proxy, which is what a second
+session would get anyway.
+
+Nothing in the proxy reads the process tree.
+
+### After `/clear`
+
+Observed on Claude Code 2.1.341 (2026-12-10), with a stdio MCP server that
+logged its process id, its environment and every message:
+
+- The server started once, with `CLAUDE_CODE_SESSION_ID=a48d8d9a-…`.
+- After `/clear`, Claude Code wrote a new transcript, `39e60fe6-…`: a new
+  session id.
+- The next tool call went to the same server process (same pid), with no
+  new `initialize`. The server was not restarted and its environment still
+  named `a48d8d9a-…`.
+
+So the MCP connection survives `/clear`, and the proxy's `session_key`
+names the old session until the proxy restarts. The daemon corrects this,
+not the proxy: the next tool call stamped by the PreToolUse hook carries
+the new session id, and the daemon re-labels the connection (biff
+DES-064).
+
+### `CLAUDE_PID` is inherited
+
+In the same test, the probe's Claude Code was started from a shell inside
+another Claude Code. The probe server saw `CLAUDE_PID=84605`, the process
+id of the outer Claude Code, not its own parent (59060). No settings file
+or shell startup file sets the variable. Claude Code therefore keeps a
+`CLAUDE_PID` it inherits instead of setting its own, while it does set a
+fresh `CLAUDE_CODE_SESSION_ID`. A Claude Code started from inside another
+(a terminal opened from a session, a tmux server started from one) reports
+the outer run. The session id still separates the two sessions; only
+`run` is wrong. The proxy sends what it is given; a fix belongs in Claude
+Code or the standard (PL-2060).
+
+### Why
+
+DES-002 named the session by the process id of the topmost `claude`
+ancestor, found by parsing `ps`. ethos DES-074 measured that walk giving
+one key to six concurrent sessions, because several sessions can share
+one topmost `claude` process. The walk also costs a `ps` fork at every
+start and differs by platform. Claude Code now declares the session
+itself, so the proxy has no reason to infer it.
+
+### Rejected
+
+- **Fall back to the process-tree walk when the variables are absent.** It
+  is the wrong answer DES-074 measured, and a wrong label is worse than no
+  label: it merges two sessions on the daemon.
+- **Keep the PID as `session_key` and add the session id as a new
+  parameter.** Every consumer treats `session_key` as an opaque string
+  (lux caps it at 64 characters; quarry, biff and vox do not read it), so
+  changing its value breaks no reader, and two names for one thing would
+  stay forever.
 
 ## Prior Art
 
