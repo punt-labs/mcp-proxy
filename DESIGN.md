@@ -465,7 +465,7 @@ Methods use `hook/<EventName>` where `<EventName>` matches Claude Code's PascalC
 
 ### Session Identity
 
-Hook relay inherits the same session identity mechanism as MCP bridge mode: process-tree walking to find the Claude Code PID, passed as `?session_key=<pid>` on the WebSocket upgrade. The daemon uses this to route hook responses to the correct session's state.
+Hook relay uses the same session identity as MCP bridge mode (DES-022): `?session_key=<CLAUDE_CODE_SESSION_ID>&run=<CLAUDE_PID>` on the WebSocket upgrade, each omitted when absent or unusable. The daemon uses this to route hook responses to the correct session's state. A hook's JSON payload also carries `session_id`; the proxy forwards it unchanged.
 
 ### Stdin Payload Handling
 
