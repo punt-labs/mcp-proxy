@@ -117,7 +117,7 @@ func logReaderAtShutdown(logger *slog.Logger, err error) {
 // fails with a bare context error and the log says "unclassified". Call it
 // before cancelling connCtx ourselves: the first cancel's cause is the one kept.
 func writeFailure(connCtx context.Context, werr error) error {
-	if cause := context.Cause(connCtx); cause != nil && cause != connCtx.Err() {
+	if cause := context.Cause(connCtx); cause != nil && !errors.Is(cause, connCtx.Err()) {
 		return errors.Join(werr, cause)
 	}
 	return werr
