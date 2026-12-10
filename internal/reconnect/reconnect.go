@@ -101,6 +101,16 @@ func scanResult(stdinDone <-chan error) error {
 	}
 }
 
+// stdinEnd is the result of a run that ended because stdin closed. The stdin
+// goroutine also closes stdinClosed when cancellation interrupts it, so a
+// cancelled context takes precedence: a cancel must never look like a clean EOF.
+func stdinEnd(ctx context.Context, scan error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return scan
+}
+
 // Run bridges stdin/stdout to a daemon via the provided dial function, reconnecting
 // on daemon disconnect with exponential backoff. It returns nil on stdin EOF, even
 // while the daemon is unreachable, or an error if the context is cancelled.
@@ -157,7 +167,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		// because no client is left to receive replies.
 		select {
 		case <-stdinClosed:
-			return stdinResult()
+			return stdinEnd(ctx, stdinResult())
 		default:
 		}
 
@@ -177,7 +187,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-stdinClosed:
-				return stdinResult()
+				return stdinEnd(ctx, stdinResult())
 			}
 			attempt++
 			continue
@@ -200,7 +210,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			if sc.reader != nil {
 				logger.Warn("Daemon reader failed before stdin closed", "reason", transport.FailureReason(sc.reader))
 			}
-			return sc.scan
+			return stdinEnd(ctx, sc.scan)
 		}
 
 		// Check if context was cancelled during the connection.
