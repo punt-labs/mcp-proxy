@@ -21,8 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A broken stdout ends the proxy. Before, it reconnected again and again
   while every reply was lost.
 - Connection-failure warnings now say why: a keepalive timeout logs
-  `timeout` and a broken stdout logs `stdout_closed`, where both logged
-  `unclassified`. A daemon read error is no longer replaced by "context
+  `timeout`, a broken stdout `stdout_closed`, and a daemon that dies
+  `connection_reset`, `broken_pipe`, `connection_closed` or
+  `unexpected_eof`, where all of these logged `unclassified`. A daemon read error is no longer replaced by "context
   canceled", and a reader failure at shutdown is logged.
 - Cancelling the proxy (SIGINT, SIGTERM) during an outage always reports
   the cancellation instead of sometimes exiting as if stdin had closed.
@@ -37,7 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `--request-timeout <duration>` flag and `request_timeout` profile key set
   how long a message waits for an unreachable daemon (default 30s). The
-  flag wins over the profile; zero and negative values are rejected.
+  flag wins over the profile; zero, negative and empty values are
+  rejected, and `--version` does not combine with it.
 
 - An Ethos snapshot profile for the full Linux amd64 handoff gate, with a
   pinned offline runtime and a Go vulnerability database refreshed separately
