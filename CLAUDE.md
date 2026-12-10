@@ -30,7 +30,7 @@ The proxy is transparent — it doesn't know what MCP tools exist. JSON-RPC mess
 
 1. **Near-zero startup cost.** <10ms spawn, <10MB memory. Static Go binary.
 2. **Transparent JSON-RPC forwarding.** Forwards entire MCP protocol unchanged.
-3. **Session identity injection.** Resolves Claude session key via process tree and passes to daemon at connection time.
+3. **Session identity injection.** Passes Claude Code's declared `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` to the daemon at connection time (DES-022). Never reads the process tree.
 4. **Single transport backend.** Bidirectional messaging (server-initiated notifications such as `notifications/tools/list_changed`, interaction events) requires a persistent connection.
 5. **Single binary, no dependencies.** Static binary per platform (darwin/arm64, darwin/amd64, linux/arm64, linux/amd64).
 6. **Daemon lifecycle is not the proxy's job.** Assumes daemon is running. Exits with clear error if can't connect.
@@ -45,7 +45,7 @@ The proxy is transparent — it doesn't know what MCP tools exist. JSON-RPC mess
 | `internal/hook` | One-shot JSON-RPC relay for hook scripts (sync request/response, async notification) |
 | `internal/reconnect` | Reconnecting bridge: stdin channel, per-connection goroutines, backoff, MCP handshake replay |
 | `internal/transport` | WebSocket dial with typed errors, session key injection, bearer token auth |
-| `internal/session` | Process-tree walking to resolve Claude session key |
+| `internal/session` | Reads the declared session and run (`CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`) through an injected environment lookup |
 | `cmd/mcp-proxy/observe.go` | Shared private diagnostics and local usage telemetry |
 | `internal/testutil` | Mock daemon (`httptest.Server` + WebSocket), stdio pipe helpers |
 | `internal/e2e` | Black-box binary tests (build tag `e2e`) |
@@ -72,7 +72,7 @@ mcp-proxy is a Go static binary that sits on the trust boundary between Claude C
 |-----------|--------|-----------|
 | Bridge / transport / stdio↔WS forwarding | `bwk` (Kernighan) | `rop` (Pike) |
 | Reconnect, backoff, signal handling | `bwk` | `rop` |
-| Session-key resolution / process-tree walking | `bwk` | `djb` (Bernstein) |
+| Session and run identity (declared variables) | `bwk` | `djb` (Bernstein) |
 | Auth / bearer token / WS upgrade trust path | `djb` | `bwk` |
 | CLI flag surface / hook relay UX | `mdm` | `rop` |
 | Cross-platform build matrix / static binary release | `adb` (Lovelace) | `bwk` |
@@ -163,7 +163,7 @@ The Makefile is the source of truth for what `check` means (`make help` to see a
 ### Key Test Scenarios
 
 - **Transparent forwarding**: JSON-RPC request in on stdin → forwarded to daemon → response back on stdout, byte-for-byte identical
-- **Session identity**: Process tree walking resolves correct session key
+- **Session identity**: Two proxies with different `CLAUDE_CODE_SESSION_ID` values reach the daemon with distinct `session_key` values; absent or unusable values are omitted
 - **Bidirectional push**: Daemon-initiated messages (e.g., `notifications/tools/list_changed`) forwarded to stdout
 - **Connection failure**: Clean error and exit when daemon unreachable
 - **Graceful shutdown**: Stdin EOF → clean disconnect from daemon

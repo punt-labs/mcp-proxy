@@ -221,7 +221,7 @@ Claude Code ◄──────────────► mcp-proxy ◄──
              MCP JSON-RPC                                       (one process)
 ```
 
-**Session identity.** The proxy finds the topmost `claude` process among its ancestors and sends that process ID as `?session_key=<pid>` when it connects. Every `mcp-proxy` started by the same Claude Code session therefore sends the same key. If no `claude` ancestor is found, the proxy sends its parent process ID instead.
+**Session identity.** Claude Code sets `CLAUDE_CODE_SESSION_ID` (the session) and `CLAUDE_PID` (the Claude Code run) in the environment of every MCP server and hook it starts. The proxy sends them as `?session_key=<CLAUDE_CODE_SESSION_ID>&run=<CLAUDE_PID>` when it connects, in both proxy and `--hook` mode. A variable that is absent, empty, longer than 128 bytes or holds a control character is left out of the URL; the proxy never guesses a value and never inspects other processes. The values are read once at start: after `/clear` the MCP connection stays open and still carries the old session id, so a daemon that needs the current session takes it from the hook-stamped tool call.
 
 **Forwarding.** Messages pass in both directions over one WebSocket connection. Messages the daemon sends on its own, such as `notifications/tools/list_changed`, appear on stdout as soon as they arrive.
 
