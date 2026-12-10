@@ -250,6 +250,19 @@ func answer(m message) []byte {
 	return out
 }
 
+// dial opens a WebSocket to rawURL, failing the test if it cannot.
+func dial(ctx context.Context, t *testing.T, rawURL string, opts *websocket.DialOptions) *websocket.Conn {
+	t.Helper()
+	ws, resp, err := websocket.Dial(ctx, rawURL, opts)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dialing %s: %v", rawURL, err)
+	}
+	return ws
+}
+
 // TestDaemon_AnswersMCPAndRecordsUpgrade checks the daemon before it is used to
 // observe a real Claude Code: it answers the three requests Claude Code makes,
 // negotiates the mcp subprotocol, and records the query and the messages.
@@ -258,10 +271,7 @@ func TestDaemon_AnswersMCPAndRecordsUpgrade(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	ws, _, err := websocket.Dial(ctx, d.mcpURL()+"?session_key=s1", &websocket.DialOptions{Subprotocols: []string{"mcp"}})
-	if err != nil {
-		t.Fatalf("dialing %s: %v", d.mcpURL(), err)
-	}
+	ws := dial(ctx, t, d.mcpURL()+"?session_key=s1", &websocket.DialOptions{Subprotocols: []string{"mcp"}})
 	defer func() { _ = ws.CloseNow() }()
 
 	for _, tc := range []struct{ req, want string }{
@@ -307,10 +317,7 @@ func TestDaemon_RecordsHookNotification(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	ws, _, err := websocket.Dial(ctx, d.baseURL()+"/hook?session_key=s1&run=42", nil)
-	if err != nil {
-		t.Fatalf("dialing hook endpoint: %v", err)
-	}
+	ws := dial(ctx, t, d.baseURL()+"/hook?session_key=s1&run=42", nil)
 	msg := `{"jsonrpc":"2.0","method":"hook/SessionStart","params":{"session_id":"s1"}}`
 	if err := ws.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
 		t.Fatalf("writing hook notification: %v", err)
