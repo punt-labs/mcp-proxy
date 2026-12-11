@@ -30,7 +30,7 @@ The proxy is transparent — it doesn't know what MCP tools exist. JSON-RPC mess
 
 1. **Near-zero startup cost.** <10ms spawn, <10MB memory. Static Go binary.
 2. **Transparent JSON-RPC forwarding.** Forwards entire MCP protocol unchanged.
-3. **Session identity injection.** Passes Claude Code's declared `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` to the daemon at connection time (DES-022). Never reads the process tree.
+3. **Session identity injection.** Passes Claude Code's declared `CLAUDE_CODE_SESSION_ID` to the daemon at connection time, plus `CLAUDE_PID` in hook mode only (DES-022). Never reads the process tree.
 4. **Single transport backend.** Bidirectional messaging (server-initiated notifications such as `notifications/tools/list_changed`, interaction events) requires a persistent connection.
 5. **Single binary, no dependencies.** Static binary per platform (darwin/arm64, darwin/amd64, linux/arm64, linux/amd64).
 6. **Daemon lifecycle is not the proxy's job.** Assumes daemon is running. Exits with clear error if can't connect.
