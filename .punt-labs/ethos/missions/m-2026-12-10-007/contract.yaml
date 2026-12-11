@@ -1,0 +1,47 @@
+mission_id: m-2026-12-10-007
+status: closed
+type: implement
+created_at: "2026-12-10T10:24:01Z"
+updated_at: "2026-12-10T12:00:24Z"
+closed_at: "2026-12-10T12:00:24Z"
+repo: punt-labs/mcp-proxy
+leader: claude
+worker: bwk
+evaluator:
+    handle: djb
+    pinned_at: "2026-12-10T10:24:01Z"
+    hash: c49c0a788334a6431b2d715792ac9a318db97b694e9daae2626d28f2a39a01a1
+inputs:
+    files:
+        - internal/session/session.go
+        - internal/transport/dial.go
+        - cmd/mcp-proxy/run.go
+        - internal/testutil/mockdaemon.go
+        - DESIGN.md
+write_set:
+    - internal/session/
+    - internal/transport/dial.go
+    - internal/transport/dial_test.go
+    - internal/transport/session_test.go
+    - internal/testutil/mockdaemon.go
+    - cmd/mcp-proxy/run.go
+    - cmd/mcp-proxy/run_test.go
+    - internal/e2e/proxy_test.go
+    - internal/e2e/session_test.go
+success_criteria:
+    - 'First commit: a test that fails on the unfixed code and passes after: two proxies started with different CLAUDE_CODE_SESSION_ID values reach the mock daemon with two distinct session_key values and their own run values. Record the failing and passing output in the commit message.'
+    - internal/session exposes a type (for example session.Identity with Session and Run fields) built from an injected environment lookup (func(string) (string, bool)), so tests never mutate the process environment. os.LookupEnv is passed only in main/run.go.
+    - 'The process-tree walk is gone: no call to ps, os.Getppid, /proc, or exec in internal/session or anywhere it was used. A test or grep-based check is not required; the code is deleted.'
+    - 'Absent or empty variable: the parameter is omitted from the URL. Tested for each variable separately and both together, for Dial and DialHook.'
+    - A value with a control character or over 128 bytes is omitted. Tested.
+    - The mock daemon records run alongside session_key, and an e2e test runs the built binary with both variables set and asserts the exact values the daemon received, for the proxy and for --hook.
+    - Commit incrementally — one commit per logical step (file group, single concern, or single PR-equivalent slice). Each commit must pass the ethos commit-stage checks (gofmt, `go vet`); `make check` must pass before each push. Do not accumulate more than 30 minutes of uncommitted changes.
+    - make check passes and go test -tags e2e ./internal/e2e/ passes in the worktree. Do not push; the leader pushes.
+budget:
+    rounds: 2
+    reflection_after_each: true
+current_round: 1
+round_decisions:
+    version: 1
+    entries: []
+context: 'PL-2083. mcp-proxy names its Claude Code session by walking the process tree for the topmost claude process (internal/session, DES-002). ethos DES-074 measured that walk resolving six concurrent sessions to one key. Replace it with the two variables Claude Code declares in the environment of every MCP server and hook it spawns: CLAUDE_CODE_SESSION_ID (the session) and CLAUDE_PID (the run). Wire: the WebSocket upgrade URL carries session_key=<CLAUDE_CODE_SESSION_ID> (was the topmost claude PID) and a new run=<CLAUDE_PID>. A variable that is absent or empty is omitted from the URL, not replaced by a guess; the daemon then assigns its own handle (lux already does this for a blank session_key). Values are sent as declared, URL-encoded by net/url; no parsing of CLAUDE_PID as an integer is required, but reject (omit, and log once at debug) a value containing control characters or longer than 128 bytes. Both the reconnecting proxy (run.go Dial) and the hook relay (run.go DialHook) use the same resolution. Nothing in the binary may read the process tree afterwards: delete internal/session''s ps walk entirely. Worktree: <repo>/.tmp/wt-session on branch feat/declared-session-identity. The leader writes DESIGN.md, README.md and CHANGELOG.md; do not edit them.'
