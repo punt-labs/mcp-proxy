@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Fixed
 
 - Concurrent Claude Code sessions now reach the daemon with distinct
