@@ -373,6 +373,22 @@ A `mcp-proxy-health` binary would duplicate URL parsing, auth setup, and transpo
 
 ## DES-011: Hook Relay Mode
 
+**Amendment (2026-12-19).** Versioned profiles select WebSocket JSON-RPC,
+HTTP POST or disabled hooks. A single URL and credential policy covers
+both the bridge and hooks. POST preserves the original JSON bytes and
+does not follow redirects. The wrapper chooses whether to block an edit
+on failure. A waiting call requires 200; an asynchronous call requires
+202 and returns no response body to the harness. The original unversioned
+HTTP integration retains its successful 2xx response contract until migration.
+
+In a Linux loopback comparison, 50 fresh compiled processes per transport
+ran a waiting PreToolUse hook after five warmups. Timing included process
+startup, a local synthetic reply and process exit, with telemetry off and
+no authentication. The earlier WebSocket binary took 18.0 ms median,
+22.7 ms p95 and 33.9 ms maximum. HTTP took 18.8 ms median, 27.0 ms p95
+and 27.4 ms maximum. Both stayed below 100 ms. Remote latency and daemon
+operation time are separate from these measurements.
+
 **Date:** 2026-03-12
 **Status:** SETTLED
 **Topic:** One-shot CLI mode for Claude Code hook scripts to reach the daemon

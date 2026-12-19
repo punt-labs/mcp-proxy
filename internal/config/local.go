@@ -41,7 +41,7 @@ var (
 
 func (m manifest) validateLocal() error {
 	r := m.RunDirectory
-	if m.Auth != "challenge-response" || m.CACert != "" || m.Hooks != "disabled" {
+	if m.Auth != "challenge-response" || m.CACert != "" || m.Hooks == "websocket" {
 		return &ProfileError{Problem: "incompatible local capabilities"}
 	}
 	if !filepath.IsLocal(r.Directory) || filepath.Clean(r.Directory) != r.Directory || r.Directory == "." || !segment.MatchString(r.TokenFile) || !segment.MatchString(r.PortFile) || r.TokenFile == r.PortFile {

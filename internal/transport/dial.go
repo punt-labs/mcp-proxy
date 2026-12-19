@@ -206,7 +206,7 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 	// is always a configuration mistake — don't silently fall back to system roots.
 	// CA certs only apply to TLS connections; ws:// never does a TLS handshake.
 	if caCertPath != "" && u.Scheme == "wss" {
-		tlsCfg, err := tlsConfigWithCA(caCertPath)
+		tlsCfg, err := TLSConfigWithCA(caCertPath)
 		if err != nil {
 			return nil, err
 		}
@@ -284,9 +284,9 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 	return conn, nil
 }
 
-// tlsConfigWithCA builds a tls.Config that trusts only the CA cert at path.
+// TLSConfigWithCA builds a tls.Config that trusts only the CA cert at path.
 // System roots are not included; the pool is pinned to the provided cert.
-func tlsConfigWithCA(path string) (*tls.Config, error) {
+func TLSConfigWithCA(path string) (*tls.Config, error) {
 	// filepath.Clean normalizes the caller-supplied path (from the [profile]
 	// TOML file, which Load reads only after verifying 0o600 ownership).
 	pem, err := os.ReadFile(filepath.Clean(path))

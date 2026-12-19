@@ -175,7 +175,7 @@ combinations fail before connecting. Keys are lowercase.
 
 The current version supports static WebSocket MCP endpoints and Claude
 identity or `harness = "none"` to omit Claude context. Set `hooks` to
-`websocket` for `/hook` or `disabled`. Supply a
+`websocket` for `/hook`, `http` for POST, or `disabled`. Supply a
 bearer token through `MCP_PROXY_TOKEN`. `auth = "none"` requires a numeric
 loopback address and an unset or empty token. Remote hosts require `wss`
 and bearer authentication. The optional `ca_cert` is an absolute path for
@@ -233,6 +233,27 @@ The host is always `127.0.0.1`. The proxy checks the port-bound daemon
 proof before binding. Health requires a valid proof and HTTP 200, without
 a ticket. Each reconnect reads both files again and obtains a fresh binding.
 There is no fallback port for a versioned profile.
+
+### HTTP hooks
+
+For a static WebSocket or private run-directory profile, replace the
+`hooks` setting with these fields:
+
+```toml
+hooks = "http"
+hook_path = "/events/{event}"
+hook_mode = "wait"
+```
+
+Claude HTTP hooks require a `session_header`. The event name may contain
+letters, digits, underscores and hyphens. The endpoint uses the same host,
+port, authentication and certificate authority as MCP. `wss` selects HTTPS.
+The proxy sends a fresh `X-Request-ID` and the original JSON, with no
+redirect or automatic retry. Wait mode requires HTTP 200 and prints the
+reply. Async mode requires 202 and discards the body. Omit `hook_mode`
+to choose per invocation with `--async`. Explicit `wait` rejects `--async`.
+Transport failure exits nonzero. Guard wrappers must treat failure as a
+denial; observational wrappers can report the failure and continue.
 
 ### Unversioned profiles
 
