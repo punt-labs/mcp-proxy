@@ -203,6 +203,37 @@ dialing. Only hooks claim a run. Startup and resume can forward the escaped
 plugin path and names of enabled channel flags. Decode the path once.
 Health probes carry no harness context.
 
+### Private run directory
+
+For a loopback daemon that issues single-use bindings, specify paths
+relative to the current user's home. The following profile needs a private
+`0700` directory and two user-owned regular files at `0600` or stricter.
+The listener file contains a decimal port, and the token file contains
+43 URL-safe characters. Never embed the secret in a profile.
+
+```toml
+[orchard]
+version = 1
+discovery = "run-directory"
+run_directory = ".orchard/run"
+port_file = "listener"
+token_file = "secret"
+auth = "challenge-response"
+proof_namespace = "orchard"
+challenge_path = "/start"
+bind_path = "/finish"
+health_path = "/ready"
+transport = "websocket"
+url = "/mcp"
+harness = "none"
+hooks = "disabled"
+```
+
+The host is always `127.0.0.1`. The proxy checks the port-bound daemon
+proof before binding. Health requires a valid proof and HTTP 200, without
+a ticket. Each reconnect reads both files again and obtains a fresh binding.
+There is no fallback port for a versioned profile.
+
 ### Unversioned profiles
 
 Instead of passing a URL, you can keep connection details in a named profile:

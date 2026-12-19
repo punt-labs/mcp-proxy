@@ -18,6 +18,7 @@ type ProfileError struct{ Problem string }
 func (e *ProfileError) Error() string { return e.Problem }
 
 type manifest struct {
+	RunDirectory
 	Version   int    `toml:"version"`
 	Discovery string `toml:"discovery"`
 	Transport string `toml:"transport"`
@@ -72,13 +73,13 @@ func (m manifest) resolve() (Profile, error) {
 	switch {
 	case m.Version != 1:
 		return Profile{}, &ProfileError{Problem: "unsupported profile version"}
-	case m.Discovery != "static":
+	case m.Discovery != "static" && m.Discovery != "run-directory":
 		return Profile{}, &ProfileError{Problem: "unsupported discovery strategy"}
 	case m.Transport != "websocket":
 		return Profile{}, &ProfileError{Problem: "unsupported MCP transport"}
 	case m.Hooks != "websocket" && m.Hooks != "disabled":
 		return Profile{}, &ProfileError{Problem: "unsupported hook transport"}
-	case m.Auth != "bearer" && m.Auth != "none":
+	case m.Discovery == "static" && m.Auth != "bearer" && m.Auth != "none":
 		return Profile{}, &ProfileError{Problem: "unsupported authentication scheme"}
 	}
 	if err := m.Validate(); err != nil {
@@ -87,7 +88,7 @@ func (m manifest) resolve() (Profile, error) {
 	if err := m.validateEndpoint(); err != nil {
 		return Profile{}, err
 	}
-	p := Profile{Adapter: m.Adapter, Version: m.Version, Auth: m.Auth, Hooks: m.Hooks, URL: m.URL, CACert: m.CACert}
+	p := Profile{RunDirectory: m.RunDirectory, Adapter: m.Adapter, Version: m.Version, Auth: m.Auth, Hooks: m.Hooks, URL: m.URL, CACert: m.CACert}
 	if m.RequestTimeout != nil {
 		d, err := time.ParseDuration(*m.RequestTimeout)
 		if err != nil || d <= 0 {
@@ -99,6 +100,12 @@ func (m manifest) resolve() (Profile, error) {
 }
 
 func (m manifest) validateEndpoint() error {
+	if m.Discovery == "run-directory" {
+		return m.validateLocal()
+	}
+	if m.RunDirectory != (RunDirectory{}) {
+		return &ProfileError{Problem: "static profile cannot supply local discovery settings"}
+	}
 	u, err := url.Parse(m.URL)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil || strings.ContainsAny(m.URL, "?#") || strings.HasSuffix(u.Host, ":") {
 		return &ProfileError{Problem: "invalid WebSocket URL"}

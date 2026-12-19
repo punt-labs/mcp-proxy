@@ -108,7 +108,7 @@ func TestBiff(t *testing.T) {
 	}{
 		{"outside Claude", "", "", 200, false, ""},
 		{"inside Claude", "active", "1234", 200, false, ""},
-		{"spoofed healthy endpoint", "", "", 200, true, "invalid Biff daemon proof"},
+		{"spoofed healthy endpoint", "", "", 200, true, "invalid daemon proof"},
 		{"unhealthy", "", "", 503, false, "HTTP status 503"},
 		{"redirect", "", "", 307, false, "HTTP status 307"},
 	} {
@@ -207,7 +207,7 @@ func TestBiff(t *testing.T) {
 			cmd.Stdin = strings.NewReader("{}")
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err)
-			assert.Contains(t, string(out), "invalid Biff daemon proof")
+			assert.Contains(t, string(out), "invalid daemon proof")
 			assert.NotContains(t, string(out), biffToken)
 		})
 	}
@@ -304,8 +304,8 @@ func TestBiff(t *testing.T) {
 		name, file, content, reason string
 		mode                        os.FileMode
 	}{
-		{"port injection", "serve.port", "80@attacker.invalid", "invalid Biff port", 0o600},
-		{"invalid token", "serve.token", "too-short", "invalid Biff token", 0o600},
+		{"port injection", "serve.port", "80@attacker.invalid", "invalid port", 0o600},
+		{"invalid token", "serve.token", "too-short", "invalid token", 0o600},
 		{"public token", "serve.token", biffToken, "insecure", 0o644},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

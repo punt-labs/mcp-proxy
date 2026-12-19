@@ -252,8 +252,15 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 				if strings.TrimSpace(id.Session) == "" {
 					return fmt.Errorf("local Biff MCP requires a usable %s", session.SessionVar)
 				}
-				headers := func(ctx context.Context) (map[string]string, error) { return b.Headers(ctx, id) }
-				return runProxy(b.MCPURL(), headers, session.Identity{}, "", resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
+				prepare := func(ctx context.Context) (string, map[string]string, error) {
+					local, err := config.LoadBiff()
+					if err != nil {
+						return "", nil, err
+					}
+					h, err := local.Headers(ctx, id)
+					return local.MCPURL(), h, err
+				}
+				return runProxy(prepare, session.Identity{}, "", resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
 			}
 		}
 		daemonURL := resolveURL(args, prof)
@@ -281,12 +288,33 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 		}
 		switch role {
 		case "health":
+			if prof.Auth == "challenge-response" {
+				local, err := prof.RunDirectory.Discover()
+				if err != nil {
+					return &profileRejectedError{err: err}
+				}
+				if err := local.Health(ctx); err != nil {
+					return fmt.Errorf("health check failed: %w", err)
+				}
+				_, _ = fmt.Fprintln(stderr, "mcp-proxy: ok")
+				return nil
+			}
 			return runHealthCheck(ctx, daemonURL, extraHeaders, caCert, stderr, logger)
 		case "hook":
 			return runHook(daemonURL, f.hookEvent, f.hookAsync, id, extraHeaders, caCert, stdin, stdout, stderr, logger)
 		default:
-			headers := func(context.Context) (map[string]string, error) { return extraHeaders, nil }
-			return runProxy(daemonURL, headers, id, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
+			prepare := func(ctx context.Context) (string, map[string]string, error) {
+				if prof.Auth != "challenge-response" {
+					return daemonURL, extraHeaders, nil
+				}
+				local, err := prof.RunDirectory.Discover()
+				if err != nil {
+					return "", nil, err
+				}
+				h, err := local.Authorize(ctx, extraHeaders)
+				return local.URL("ws", prof.URL), h, err
+			}
+			return runProxy(prepare, id, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
 		}
 	})
 }

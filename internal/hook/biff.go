@@ -20,7 +20,7 @@ var biffEvent = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // RunBiff posts the original stdin bytes. Only the fallback session is
 // decoded; the hook response is plain text, including any trailing newline.
-func RunBiff(ctx context.Context, b config.Biff, id session.Identity, event string, async bool, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
+func RunBiff(ctx context.Context, b config.Local, id session.Identity, event string, async bool, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
 	if !biffEvent.MatchString(event) {
 		return errors.New("invalid Biff hook event")
 	}
