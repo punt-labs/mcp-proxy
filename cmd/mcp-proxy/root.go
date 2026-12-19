@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -258,13 +259,32 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 		daemonURL := resolveURL(args, prof)
 		extraHeaders := prof.Headers
 		caCert := prof.CACert
+		var id session.Identity
+		if role != "health" {
+			var payload []byte
+			var err error
+			if hookSet && prof.Adapter.Session != "" {
+				payload, err = hook.ReadPayload(stdin, logger)
+				if err != nil {
+					return err
+				}
+				stdin = bytes.NewReader(payload)
+			}
+			var mapped map[string]string
+			id, mapped, err = prof.Adapter.Resolve(f.hookEvent, payload, os.LookupEnv, logger.With("component", toolName+".session"))
+			if err != nil {
+				return err
+			}
+			if mapped != nil {
+				extraHeaders = mapped
+			}
+		}
 		switch role {
 		case "health":
 			return runHealthCheck(ctx, daemonURL, extraHeaders, caCert, stderr, logger)
 		case "hook":
-			return runHook(daemonURL, f.hookEvent, f.hookAsync, extraHeaders, caCert, stdin, stdout, stderr, logger)
+			return runHook(daemonURL, f.hookEvent, f.hookAsync, id, extraHeaders, caCert, stdin, stdout, stderr, logger)
 		default:
-			id := session.ProxyFromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
 			headers := func(context.Context) (map[string]string, error) { return extraHeaders, nil }
 			return runProxy(daemonURL, headers, id, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
 		}

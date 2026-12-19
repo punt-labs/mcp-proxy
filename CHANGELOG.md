@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Versioned profiles select Claude identity headers or `harness = "none"`.
+
 - `--check-config` validates a versioned TOML profile offline. Use
   `--profile-version 1` to require an explicit profile before connecting.
 - `--config biff` discovers the local Biff daemon for authenticated MCP

@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/punt-labs/mcp-proxy/internal/session"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,7 +31,7 @@ func TestProfileEndpoints(t *testing.T) {
 	} {
 		t.Run(tc.url, func(t *testing.T) {
 			timeout := "12s"
-			m := manifest{Version: 1, Discovery: "static", Transport: "websocket", Harness: "claude", Hooks: "disabled", Auth: tc.auth, URL: tc.url, CACert: tc.ca, RequestTimeout: &timeout}
+			m := manifest{Version: 1, Discovery: "static", Transport: "websocket", Adapter: session.Adapter{Harness: "claude"}, Hooks: "disabled", Auth: tc.auth, URL: tc.url, CACert: tc.ca, RequestTimeout: &timeout}
 			p, err := m.resolve()
 			if !tc.valid {
 				var refused *ProfileError

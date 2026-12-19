@@ -209,6 +209,18 @@ type deadliner interface {
 	SetReadDeadline(t time.Time) error
 }
 
+// ReadPayload reads a complete hook for identity checks before dialing.
+func ReadPayload(r io.Reader, logger *slog.Logger) ([]byte, error) {
+	data, err := readStdin(r, logger)
+	if err != nil {
+		return nil, fmt.Errorf("reading hook payload: %w", err)
+	}
+	if !json.Valid(data) {
+		return nil, ErrInvalidPayload
+	}
+	return data, nil
+}
+
 // readStdin reads the hook payload from stdin using deadline-based chunked reads.
 //
 // Claude Code pipes hook payloads to stdin but doesn't always close the pipe
