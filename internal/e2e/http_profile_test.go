@@ -3,17 +3,48 @@
 package e2e_test
 
 import (
+	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestHookWithCustomCAUsesHTTPSProxy(t *testing.T) {
+	var connected atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodConnect, r.Method)
+		assert.Equal(t, "endpoint.invalid:443", r.Host)
+		assert.Empty(t, r.Header.Get("Authorization"))
+		connected.Store(true)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxy.Close()
+	ca := httptest.NewTLSServer(http.NotFoundHandler())
+	defer ca.Close()
+	path := filepath.Join(t.TempDir(), "authority.pem")
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Certificate().Raw}), 0o600))
+	cmd := profileCmd(t, "wss://endpoint.invalid/mcp", fmt.Sprintf(`discovery="static"
+auth="bearer"
+harness="none"
+hooks="http"
+hook_path="/events/{event}"
+ca_cert=%q`, path), "--hook", "Guard")
+	cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=fixture", "HTTPS_PROXY="+proxy.URL, "NO_PROXY=", "no_proxy=")
+	cmd.Stdin = strings.NewReader(`{}`)
+	out, err := cmd.Output()
+	require.Error(t, err)
+	assert.Empty(t, out)
+	assert.True(t, connected.Load(), "expected a CONNECT through the configured proxy")
+}
 
 func TestLegacyLongHook(t *testing.T) {
 	name := strings.Repeat("a", 129)

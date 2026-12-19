@@ -94,11 +94,11 @@ func postBytes(ctx context.Context, endpoint, ca string, headers map[string]stri
 	req.Header.Set("Content-Type", "application/json")
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if ca != "" {
-		cfg, err := transport.TLSConfigWithCA(ca)
+		tr, err := transport.WithCA(ca)
 		if err != nil {
 			return fmt.Errorf("hook TLS: %w", err)
 		}
-		client.Transport = &http.Transport{TLSClientConfig: cfg}
+		client.Transport = tr
 		defer client.CloseIdleConnections()
 	}
 	resp, err := client.Do(req)
