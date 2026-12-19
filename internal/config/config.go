@@ -23,6 +23,8 @@ const DefaultURL = "ws://localhost:8420/mcp"
 
 // Profile holds the resolved configuration for a named profile.
 type Profile struct {
+	// LocalBiff selects daemon discovery only in the absence of biff.toml.
+	LocalBiff bool
 	// URL is the WebSocket target for the daemon. Empty means use DefaultURL.
 	URL string
 	// Headers are additional HTTP headers to send on the WebSocket upgrade.
@@ -102,8 +104,7 @@ func Load(profile string) (Profile, error) {
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			// File absent — silent fallback.
-			return Profile{}, nil
+			return Profile{LocalBiff: profile == "biff"}, nil
 		}
 		return Profile{}, fmt.Errorf("open %s: %w", path, err)
 	}

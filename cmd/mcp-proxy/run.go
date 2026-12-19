@@ -39,15 +39,18 @@ func runHealthCheck(ctx context.Context, rawURL string, extraHeaders map[string]
 
 // runProxy runs the long-lived bridge. Signal handling is inside this
 // function, not at the cobra layer (DES-008).
-func runProxy(rawURL string, extraHeaders map[string]string, caCert string, requestTimeout time.Duration, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
+func runProxy(rawURL string, headers func(context.Context) (map[string]string, error), id session.Identity, caCert string, requestTimeout time.Duration, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go forceExitOnSecondSignal(ctx, stderr)
 
 	dialLogger := logger.With("component", toolName+".transport")
-	id := session.ProxyFromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
 	dial := func(dialCtx context.Context) (reconnect.Conn, error) {
-		conn, err := transport.Dial(dialCtx, rawURL, id, extraHeaders, caCert, dialLogger)
+		h, err := headers(dialCtx)
+		if err != nil {
+			return nil, fmt.Errorf("preparing upgrade headers: %w", err)
+		}
+		conn, err := transport.Dial(dialCtx, rawURL, id, h, caCert, dialLogger)
 		if err != nil {
 			return nil, err
 		}

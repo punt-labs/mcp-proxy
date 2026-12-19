@@ -170,6 +170,25 @@ Authorization = "Bearer <token>"
 
 The file must have `0600` permissions or stricter; the proxy exits with an error if it does not. If the file or the `[<profile>]` section is missing, the proxy uses `ws://localhost:8420/mcp`. A URL on the command line takes precedence over `url`; the headers and `ca_cert` still apply.
 
+### Local Biff daemon
+
+`mcp-proxy --config biff` has a separate default when there is no
+`biff.toml` and no command-line URL. It reads `serve.port` (default `8424`)
+and `serve.token` from `~/.punt-labs/biff/run/` and connects to
+`ws://127.0.0.1:<port>/mcp`. Keep the directory private (`0700`) and
+its files at `0600`. An explicit URL or profile keeps the generic
+WebSocket behavior and receives no automatic Biff credentials.
+
+`mcp-proxy --config biff --hook SessionStart` sends the original JSON
+to `POST /hooks/SessionStart` on that daemon. It copies a successful
+response to stdout as plain text. `--async` waits for the HTTP status
+and discards the body. The run token stays local. Each connection or hook
+verifies the daemon through `/auth/challenge`, proves possession of the
+token to `/auth/bind`, and sends the returned single-use bearer, `X-Request-ID`,
+`X-Biff-Cwd`, and the available `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID`
+as `X-Biff-Session` and `X-Biff-Run`. A hook falls back to the payload's
+`session_id` when the environment supplies no usable session.
+
 ### Diagnostics and Usage
 
 Proxy, hook, and health diagnostics are written at INFO and above to
