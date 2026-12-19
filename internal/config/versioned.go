@@ -1,0 +1,136 @@
+package config
+
+import (
+	"net/netip"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+// ProfileError describes a configuration refusal without quoting input values.
+type ProfileError struct{ Problem string }
+
+func (e *ProfileError) Error() string { return e.Problem }
+
+type manifest struct {
+	Version        int     `toml:"version"`
+	Discovery      string  `toml:"discovery"`
+	Transport      string  `toml:"transport"`
+	Harness        string  `toml:"harness"`
+	Hooks          string  `toml:"hooks"`
+	Auth           string  `toml:"auth"`
+	URL            string  `toml:"url"`
+	CACert         string  `toml:"ca_cert"`
+	RequestTimeout *string `toml:"request_timeout"`
+}
+
+// Only the original schema can enter the permissive decoder. A malformed
+// version or misplaced capability must never disable endpoint validation.
+func legacyShape(meta toml.MetaData) bool {
+	for _, key := range meta.Keys() {
+		if len(key) == 1 {
+			if meta.Type(key...) != "Hash" {
+				return false
+			}
+			continue
+		}
+		switch strings.ToLower(key[1]) {
+		case "url", "headers", "ca_cert", "request_timeout":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func decodeVersioned(name string, raw map[string]toml.Primitive, meta toml.MetaData) (Profile, error) {
+	section, ok := raw[name]
+	if !ok || len(raw) != 1 {
+		return Profile{}, &ProfileError{Problem: "exactly one matching profile is required"}
+	}
+	var m manifest
+	if err := meta.PrimitiveDecode(section, &m); err != nil {
+		return Profile{}, &ProfileError{Problem: "invalid profile field type"}
+	}
+	for _, key := range meta.Keys() {
+		if len(key) > 2 || (len(key) == 2 && key[1] != strings.ToLower(key[1])) {
+			return Profile{}, &ProfileError{Problem: "unknown profile field"}
+		}
+	}
+	if len(meta.Undecoded()) != 0 {
+		return Profile{}, &ProfileError{Problem: "unknown profile field"}
+	}
+	return m.resolve()
+}
+
+func (m manifest) resolve() (Profile, error) {
+	switch {
+	case m.Version != 1:
+		return Profile{}, &ProfileError{Problem: "unsupported profile version"}
+	case m.Discovery != "static":
+		return Profile{}, &ProfileError{Problem: "unsupported discovery strategy"}
+	case m.Transport != "websocket":
+		return Profile{}, &ProfileError{Problem: "unsupported MCP transport"}
+	case m.Harness != "claude":
+		return Profile{}, &ProfileError{Problem: "unsupported harness"}
+	case m.Hooks != "websocket" && m.Hooks != "disabled":
+		return Profile{}, &ProfileError{Problem: "unsupported hook transport"}
+	case m.Auth != "bearer" && m.Auth != "none":
+		return Profile{}, &ProfileError{Problem: "unsupported authentication scheme"}
+	}
+	if err := m.validateEndpoint(); err != nil {
+		return Profile{}, err
+	}
+	p := Profile{Version: m.Version, Auth: m.Auth, Hooks: m.Hooks, URL: m.URL, CACert: m.CACert}
+	if m.RequestTimeout != nil {
+		d, err := time.ParseDuration(*m.RequestTimeout)
+		if err != nil || d <= 0 {
+			return Profile{}, &ProfileError{Problem: "request_timeout must be a positive duration"}
+		}
+		p.RequestTimeout = d
+	}
+	return p, nil
+}
+
+func (m manifest) validateEndpoint() error {
+	u, err := url.Parse(m.URL)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil || strings.ContainsAny(m.URL, "?#") || strings.HasSuffix(u.Host, ":") {
+		return &ProfileError{Problem: "invalid WebSocket URL"}
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return &ProfileError{Problem: "invalid WebSocket port"}
+		}
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if (err != nil || !ip.IsLoopback()) && (u.Scheme != "wss" || m.Auth == "none") {
+		return &ProfileError{Problem: "remote endpoints require wss and authentication"}
+	}
+	if m.CACert != "" && (u.Scheme != "wss" || !filepath.IsAbs(m.CACert)) {
+		return &ProfileError{Problem: "ca_cert requires wss and an absolute path"}
+	}
+	return nil
+}
+
+// ValidateInvocation keeps a versioned profile's credentials tied to its endpoint.
+func (p Profile) ValidateInvocation(override, hook bool, lookup func(string) (string, bool)) error {
+	if override {
+		return &ProfileError{Problem: "URL override forbidden for versioned profiles"}
+	}
+	if hook && p.Hooks == "disabled" {
+		return &ProfileError{Problem: "hooks disabled by profile"}
+	}
+	token, _ := lookup("MCP_PROXY_TOKEN")
+	if p.Auth == "bearer" && (strings.TrimSpace(token) == "" || strings.ContainsAny(token, " \t\r\n")) {
+		return &ProfileError{Problem: "bearer authentication requires MCP_PROXY_TOKEN"}
+	}
+	if p.Auth == "none" && token != "" {
+		return &ProfileError{Problem: "unset MCP_PROXY_TOKEN for unauthenticated profiles"}
+	}
+	return nil
+}

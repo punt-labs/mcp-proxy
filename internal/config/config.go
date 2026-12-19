@@ -23,6 +23,10 @@ const DefaultURL = "ws://localhost:8420/mcp"
 
 // Profile holds the resolved configuration for a named profile.
 type Profile struct {
+	// Version is zero for the original unversioned profile format.
+	Version int
+	Auth    string
+	Hooks   string
 	// LocalBiff selects daemon discovery only in the absence of biff.toml.
 	LocalBiff bool
 	// URL is the WebSocket target for the daemon. Empty means use DefaultURL.
@@ -88,6 +92,16 @@ func (e *InsecurePermissionsError) Error() string {
 // If the file exists but has permissions wider than 0600, an
 // InsecurePermissionsError is returned.
 func Load(profile string) (Profile, error) {
+	return load(profile, false)
+}
+
+// LoadVersioned requires a file and a versioned section. It never selects
+// implicit discovery or a default endpoint, even for a known legacy name.
+func LoadVersioned(profile string) (Profile, error) {
+	return load(profile, true)
+}
+
+func load(profile string, required bool) (Profile, error) {
 	if !validProfile.MatchString(profile) {
 		return Profile{}, fmt.Errorf("invalid profile name %q: only letters, digits, hyphens, and underscores are allowed", profile)
 	}
@@ -104,6 +118,9 @@ func Load(profile string) (Profile, error) {
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if required {
+				return Profile{}, &ProfileError{Problem: "profile is required"}
+			}
 			return Profile{LocalBiff: profile == "biff"}, nil
 		}
 		return Profile{}, fmt.Errorf("open %s: %w", path, err)
@@ -126,7 +143,14 @@ func Load(profile string) (Profile, error) {
 	var raw map[string]toml.Primitive
 	meta, err := toml.NewDecoder(f).Decode(&raw)
 	if err != nil {
-		return Profile{}, fmt.Errorf("parsing %s: %w", path, err)
+		// TOML diagnostics may quote a credential from the input.
+		return Profile{}, &ProfileError{Problem: "parsing profile: invalid TOML"}
+	}
+	if required || !legacyShape(meta) {
+		if !private(info, 0o600) {
+			return Profile{}, &ProfileError{Problem: "profile must be owned by the current user"}
+		}
+		return decodeVersioned(profile, raw, meta)
 	}
 
 	prim, ok := raw[profile]
