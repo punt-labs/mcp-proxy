@@ -15,6 +15,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLegacyLongHook(t *testing.T) {
+	name := strings.Repeat("a", 129)
+	srv := biffServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/hooks/"+name, r.URL.Path)
+		_, _ = io.WriteString(w, "delivered")
+	}))
+	defer srv.Close()
+	cmd := biffCommand(t, binaryPath(t), srv.URL, "sample", "--hook", name)
+	cmd.Stdin = strings.NewReader(`{}`)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	assert.Equal(t, "delivered", string(out))
+}
+
 func TestHTTPProfile(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

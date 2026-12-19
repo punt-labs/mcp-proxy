@@ -20,7 +20,7 @@ import (
 	"github.com/punt-labs/mcp-proxy/internal/transport"
 )
 
-var eventName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var eventName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // StatusError preserves the status but never the peer's response body.
 type StatusError struct{ Code int }
