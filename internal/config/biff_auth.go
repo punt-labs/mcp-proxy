@@ -71,7 +71,9 @@ func (b Biff) challenge(ctx context.Context) (string, string, error) {
 		return "", "", fmt.Errorf("challenging daemon: %w", err)
 	}
 	daemon := proof["daemon_nonce"]
-	if !daemonNonceShape.MatchString(daemon) || !hmac.Equal([]byte(proof["mac"]), []byte(b.mac("biffd-daemon-v1", client, daemon))) {
+	// The daemon takes the port from its socket, not from the HTTP Host header.
+	scoped := fmt.Sprintf("127.0.0.1:%d:%s", b.port, client)
+	if !daemonNonceShape.MatchString(daemon) || !hmac.Equal([]byte(proof["mac"]), []byte(b.mac("biffd-daemon-v1", scoped, daemon))) {
 		return "", "", errors.New("invalid Biff daemon proof")
 	}
 	return client, daemon, nil

@@ -68,7 +68,7 @@ func biffServer(t *testing.T, next http.Handler) *httptest.Server {
 			assert.Regexp(t, `^[a-f0-9]{32}$`, client)
 			count++
 			daemon = fmt.Sprintf("%032x", count)
-			_, _ = fmt.Fprintf(w, `{"daemon_nonce":%q,"mac":%q}`, daemon, testMAC("biffd-daemon-v1"+client+daemon))
+			_, _ = fmt.Fprintf(w, `{"daemon_nonce":%q,"mac":%q}`, daemon, testMAC("biffd-daemon-v1"+r.Host+":"+client+daemon))
 		case "/auth/bind":
 			assert.NotEmpty(t, daemon)
 			assert.Equal(t, map[string]string{"daemon_nonce": daemon, "mac": testMAC("biffd-client-v1" + daemon + client)}, fields)
@@ -130,9 +130,10 @@ func TestBiff(t *testing.T) {
 					var fields map[string]string
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields))
 					daemon := strings.Repeat("a", 32)
-					mac := testMAC("biffd-daemon-v1" + fields["client_nonce"] + daemon)
+					mac := testMAC("biffd-daemon-v1" + r.Host + ":" + fields["client_nonce"] + daemon)
 					if tc.spoof {
-						mac = strings.Repeat("0", 64)
+						// A genuine daemon proof from a different listener must fail.
+						mac = testMAC("biffd-daemon-v1127.0.0.1:1:" + fields["client_nonce"] + daemon)
 					}
 					_, _ = fmt.Fprintf(w, `{"daemon_nonce":%q,"mac":%q}`, daemon, mac)
 				case "/health":
@@ -251,6 +252,8 @@ func TestBiff(t *testing.T) {
 			srv := biffServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "POST", r.Method)
 				assert.Equal(t, "/hooks/SessionStart", r.RequestURI)
+				assert.Equal(t, "CLAUDE_CODE_USE_VERTEX", r.Header.Get("X-Biff-Channel-Flags"))
+				assert.Equal(t, "/tmp/biff-dev", r.Header.Get("X-Biff-Plugin-Root"))
 				assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 				assert.Equal(t, "Bearer binding_1", r.Header.Get("Authorization"))
 				assert.Equal(t, tc.want, r.Header.Get("X-Biff-Session"))
@@ -263,6 +266,7 @@ func TestBiff(t *testing.T) {
 			}))
 			defer srv.Close()
 			cmd := biffCommand(t, bin, srv.URL, tc.env, "--hook", "SessionStart")
+			cmd.Env = append(cmd.Env, "CLAUDE_CODE_USE_VERTEX=yes", "CLAUDE_PLUGIN_ROOT=/tmp/biff-dev")
 			cmd.Env = declare(cmd.Env, tc.env, tc.pid)
 			cmd.Stdin = strings.NewReader(payload)
 			var stderr bytes.Buffer

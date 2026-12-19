@@ -1114,7 +1114,10 @@ as the HMAC-SHA256 key. Before each upgrade or hook, POST a fresh nonce
 to `/auth/challenge` and verify the daemon's proof in constant time. Only
 then POST the client proof to `/auth/bind`. Use the resulting bearer once.
 Both proofs follow `biff.wire.frame_proof.Handshake`, with distinct role
-labels and reversed nonce order. Reconnect repeats the exchange.
+labels and reversed nonce order. The daemon prefixes the client nonce with
+`127.0.0.1:PORT:` in its proof, using its listening socket. The proxy checks
+against its configured port. A proof from a different port cannot authorize
+the exchange. Reconnect repeats the exchange.
 
 Health checks verify the daemon proof and then call `GET /health`. They
 require no client binding or MCP session. A successful HTTP status alone
@@ -1127,6 +1130,9 @@ an outer `CLAUDE_PID`. Claiming that PID could displace the active run.
 A hook may supply its session in the JSON body
 when the environment lacks it. Forward the original bytes and return the
 daemon's text directly, since these hooks do not use JSON-RPC.
+Startup and resume send the plugin root and the names of enabled channel
+flags so the daemon can name the right polling command. No provider
+credentials are included.
 
 ## Prior Art
 
