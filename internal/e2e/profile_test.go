@@ -25,6 +25,9 @@ func TestVersionedProfile(t *testing.T) {
 		{"unknown", "typo = 1", "", "unknown"},
 		{"secret", `token = "private-canary"`, "", "unknown"},
 		{"wrong-version", "", "", "unsupported profile version"},
+		{"mixed-case", "", "private-canary", "unknown profile field"},
+		{"missing-version", "", "private-canary", "unknown profile field"},
+		{"wrong-section", "", "private-canary", "matching profile is required"},
 		{"no-token", "", "", "MCP_PROXY_TOKEN"},
 		{"unsupported", "", "", "auth"},
 		{"override", "", "private-canary", "URL override"},
@@ -51,6 +54,16 @@ url = %q
 				args = []string{"--config", "unfamiliar", "--check-config"}
 			case "wrong-version":
 				body = strings.Replace(body, "version = 1", "version = 9", 1)
+			case "mixed-case", "missing-version", "wrong-section":
+				args = []string{"--config", "unfamiliar", "--health"}
+				switch tc.name {
+				case "mixed-case":
+					body = strings.Replace(body, "version", "Version", 1)
+				case "missing-version":
+					body = strings.Replace(body, "version = 1", "versoin = 1", 1)
+				case "wrong-section":
+					body = strings.Replace(body, "[unfamiliar]", "[another]", 1)
+				}
 			case "unsupported":
 				body = strings.Replace(body, "bearer", "invalid", 1)
 			case "override":

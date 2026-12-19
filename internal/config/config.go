@@ -146,7 +146,7 @@ func load(profile string, required bool) (Profile, error) {
 		// TOML diagnostics may quote a credential from the input.
 		return Profile{}, &ProfileError{Problem: "parsing profile: invalid TOML"}
 	}
-	if required || meta.IsDefined(profile, "version") {
+	if required || !legacyShape(meta) {
 		if !private(info, 0o600) {
 			return Profile{}, &ProfileError{Problem: "profile must be owned by the current user"}
 		}

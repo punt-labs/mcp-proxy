@@ -28,6 +28,25 @@ type manifest struct {
 	RequestTimeout *string `toml:"request_timeout"`
 }
 
+// Only the original schema can enter the permissive decoder. A malformed
+// version or misplaced capability must never disable endpoint validation.
+func legacyShape(meta toml.MetaData) bool {
+	for _, key := range meta.Keys() {
+		if len(key) == 1 {
+			if meta.Type(key...) != "Hash" {
+				return false
+			}
+			continue
+		}
+		switch strings.ToLower(key[1]) {
+		case "url", "headers", "ca_cert", "request_timeout":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func decodeVersioned(name string, raw map[string]toml.Primitive, meta toml.MetaData) (Profile, error) {
 	section, ok := raw[name]
 	if !ok || len(raw) != 1 {
