@@ -24,9 +24,11 @@ func profileCmd(t *testing.T, endpoint, settings string, args ...string) *exec.C
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	body := fmt.Sprintf("[sample]\nversion=1\ntransport=\"websocket\"\nurl=%q\n%s\n", endpoint, settings)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "sample.toml"), []byte(body), 0o600))
+	// A cold Go build is not part of the hook's execution deadline.
+	bin := binaryPath(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, binaryPath(t), append([]string{"--config", "sample", "--profile-version", "1"}, args...)...)
+	cmd := exec.CommandContext(ctx, bin, append([]string{"--config", "sample", "--profile-version", "1"}, args...)...)
 	cmd.Dir = home
 	cmd.Env = append(declare(runtimeEnv(home), "alpha", "321"), "MCP_PROXY_TOKEN=", "CLAUDE_PLUGIN_ROOT=/opt/my plugin", "CLAUDE_CODE_USE_VERTEX=yes", "ANTHROPIC_API_KEY=private-canary")
 	return cmd
