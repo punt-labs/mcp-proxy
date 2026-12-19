@@ -22,7 +22,6 @@ var biffTokenShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 type Biff struct {
 	port  uint64
 	token string
-	cwd   string
 }
 
 // LoadBiff follows biff.wire.RunDir's private directory and token contract.
@@ -60,11 +59,7 @@ func LoadBiff() (Biff, error) {
 	if err != nil || port == 0 {
 		return Biff{}, errors.New("invalid Biff port")
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return Biff{}, fmt.Errorf("resolving Biff working directory: %w", err)
-	}
-	return Biff{port: port, token: token, cwd: cwd}, nil
+	return Biff{port: port, token: token}, nil
 }
 
 func private(info os.FileInfo, allowed os.FileMode) bool {
@@ -104,13 +99,17 @@ func (b Biff) HooksURL() string { return fmt.Sprintf("http://127.0.0.1:%d/hooks/
 
 // Headers obtains a one-use bearer for a single POST or WebSocket upgrade.
 func (b Biff) Headers(ctx context.Context, id session.Identity) (map[string]string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("resolving Biff working directory: %w", err)
+	}
 	binding, err := b.bind(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("authenticating Biff daemon: %w", err)
 	}
 	h := map[string]string{
 		"Authorization": "Bearer " + binding,
-		"X-Biff-Cwd":    b.cwd,
+		"X-Biff-Cwd":    cwd,
 		"X-Request-ID":  randomHex(),
 	}
 	if id.Session != "" {
