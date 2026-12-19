@@ -215,7 +215,7 @@ func ReadPayload(r io.Reader, logger *slog.Logger) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading hook payload: %w", err)
 	}
-	if !json.Valid(data) {
+	if len(bytes.TrimSpace(data)) > 0 && !json.Valid(data) {
 		return nil, ErrInvalidPayload
 	}
 	return data, nil

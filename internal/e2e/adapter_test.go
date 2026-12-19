@@ -44,6 +44,20 @@ cwd_header="X-Example-Cwd"
 plugin_root_header="X-Example-Root"
 channel_flags_header="X-Example-Flags"`
 
+func TestOpaqueHookInput(t *testing.T) {
+	for _, body := range []string{" ", `[1]`, `"value"`, `true`} {
+		t.Run(body, func(t *testing.T) {
+			d := testutil.NewMockDaemon()
+			defer d.Close()
+			cmd := profileCmd(t, d.URL(), staticWS+mapped, "--hook", "Stop")
+			cmd.Stdin = strings.NewReader(body)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.Equal(t, "alpha", d.Header("X-Example-Session"))
+		})
+	}
+}
+
 func TestProfileAdapter(t *testing.T) {
 	for _, tc := range []struct {
 		name, settings string

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,8 +93,10 @@ func HookIdentity(id Identity, payload []byte) (Identity, error) {
 	var fields struct {
 		Session string `json:"session_id"`
 	}
-	if len(payload) > 0 && json.Unmarshal(payload, &fields) != nil {
-		return Identity{}, errors.New("invalid hook identity payload")
+	if bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			return Identity{}, fmt.Errorf("invalid hook identity payload: %w", err)
+		}
 	}
 	if fields.Session != "" {
 		if !usable(fields.Session) || (id.Session != "" && id.Session != fields.Session) {
