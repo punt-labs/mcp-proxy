@@ -174,13 +174,34 @@ strict validation under `--config` alone. Unknown fields and unsupported
 combinations fail before connecting. Keys are lowercase.
 
 The current version supports static WebSocket MCP endpoints and Claude
-identity. Set `hooks` to `websocket` for `/hook` or `disabled`. Supply a
+identity or `harness = "none"` to omit Claude context. Set `hooks` to
+`websocket` for `/hook` or `disabled`. Supply a
 bearer token through `MCP_PROXY_TOKEN`. `auth = "none"` requires a numeric
 loopback address and an unset or empty token. Remote hosts require `wss`
 and bearer authentication. The optional `ca_cert` is an absolute path for
 `wss`. Omit credentials, queries and fragments from URLs. `request_timeout`
 is optional and `--request-timeout` overrides it. The file must belong to
 the current user and have mode `0600` or stricter.
+
+### Harness identity
+
+Claude profiles normally send `session_key` and, for hooks only, `run`
+in the query. To send headers instead, declare `session_header` and any
+optional fields below within the profile. Use distinct `X-` names.
+
+```toml
+session_header = "X-Example-Session"
+run_header = "X-Example-Run"
+cwd_header = "X-Example-Cwd"
+plugin_root_header = "X-Example-Root"
+channel_flags_header = "X-Example-Flags"
+```
+
+Mapped connections require a declared session. A hook can supply the ID
+from its payload if the environment omits it. Conflicting IDs fail before
+dialing. Only hooks claim a run. Startup and resume can forward the escaped
+plugin path and names of enabled channel flags. Decode the path once.
+Health probes carry no harness context.
 
 ### Unversioned profiles
 

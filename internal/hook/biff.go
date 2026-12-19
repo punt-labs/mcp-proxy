@@ -9,34 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
-	"strings"
 
 	"github.com/punt-labs/mcp-proxy/internal/config"
 	"github.com/punt-labs/mcp-proxy/internal/session"
 )
 
 var biffEvent = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-
-// Only names of enabled flags cross the wire. Never serialize the environment.
-func startupHeaders(headers http.Header) {
-	var flags []string
-	for _, name := range []string{
-		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_GROWTHBOOK", "DISABLE_TELEMETRY",
-		"CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-	} {
-		switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-		case "1", "true", "yes", "on":
-			flags = append(flags, name)
-		}
-	}
-	headers.Set("X-Biff-Channel-Flags", strings.Join(flags, ","))
-	if root := os.Getenv("CLAUDE_PLUGIN_ROOT"); root != "" {
-		headers.Set("X-Biff-Plugin-Root", (&url.URL{Path: root}).EscapedPath())
-	}
-}
 
 // RunBiff posts the original stdin bytes. Only the fallback session is
 // decoded; the hook response is plain text, including any trailing newline.
@@ -70,13 +50,12 @@ func RunBiff(ctx context.Context, b config.Biff, id session.Identity, event stri
 	if err != nil {
 		return fmt.Errorf("authorizing hook: %w", err)
 	}
+	adapter := session.Adapter{Harness: "claude", ChannelFlags: "X-Biff-Channel-Flags", PluginRoot: "X-Biff-Plugin-Root"}
+	adapter.Startup(headers, event, os.LookupEnv)
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if event == "session-start" || event == "session-resume" || event == "SessionStart" {
-		startupHeaders(req.Header)
-	}
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {

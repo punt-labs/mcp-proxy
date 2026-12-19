@@ -69,8 +69,7 @@ func runProxy(rawURL string, headers func(context.Context) (map[string]string, e
 }
 
 // runHook does the one-shot hook relay.
-func runHook(rawURL, event string, async bool, extraHeaders map[string]string, caCert string, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
-	id := session.HookFromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
+func runHook(rawURL, event string, async bool, id session.Identity, extraHeaders map[string]string, caCert string, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
 	logger.Debug("Preparing hook relay", "async", async)
 
 	u, err := url.Parse(rawURL)

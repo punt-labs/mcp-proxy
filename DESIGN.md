@@ -1154,6 +1154,17 @@ instead of substituting a weaker one. Keep unversioned consumers working
 during migration. The automatic local connection in DES-023 remains a
 transition until its consumer installs an equivalent profile.
 
+## DES-025: Bind Claude identity independently of transport
+
+Keep host facts in the session adapter. Let profiles name headers instead of
+hardcoding a consumer or letting profiles select arbitrary environment keys.
+The original query format remains available. A mapped hook can fill a missing
+session from the payload but cannot override a conflicting declaration.
+The daemon interprets subagents and session transitions. A new hook after
+`/clear` uses its own declaration. A reconnect keeps the MCP session and
+never promotes an inherited PID to a run. Other hosts can omit all Claude
+context, and health checks always do so.
+
 ## Prior Art
 
 ### SageOx (sageox/ox) — closest match

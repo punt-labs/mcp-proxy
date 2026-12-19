@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/punt-labs/mcp-proxy/internal/session"
 )
 
 // ProfileError describes a configuration refusal without quoting input values.
@@ -17,10 +18,10 @@ type ProfileError struct{ Problem string }
 func (e *ProfileError) Error() string { return e.Problem }
 
 type manifest struct {
-	Version        int     `toml:"version"`
-	Discovery      string  `toml:"discovery"`
-	Transport      string  `toml:"transport"`
-	Harness        string  `toml:"harness"`
+	Version   int    `toml:"version"`
+	Discovery string `toml:"discovery"`
+	Transport string `toml:"transport"`
+	session.Adapter
 	Hooks          string  `toml:"hooks"`
 	Auth           string  `toml:"auth"`
 	URL            string  `toml:"url"`
@@ -75,17 +76,18 @@ func (m manifest) resolve() (Profile, error) {
 		return Profile{}, &ProfileError{Problem: "unsupported discovery strategy"}
 	case m.Transport != "websocket":
 		return Profile{}, &ProfileError{Problem: "unsupported MCP transport"}
-	case m.Harness != "claude":
-		return Profile{}, &ProfileError{Problem: "unsupported harness"}
 	case m.Hooks != "websocket" && m.Hooks != "disabled":
 		return Profile{}, &ProfileError{Problem: "unsupported hook transport"}
 	case m.Auth != "bearer" && m.Auth != "none":
 		return Profile{}, &ProfileError{Problem: "unsupported authentication scheme"}
 	}
+	if err := m.Validate(); err != nil {
+		return Profile{}, &ProfileError{Problem: err.Error()}
+	}
 	if err := m.validateEndpoint(); err != nil {
 		return Profile{}, err
 	}
-	p := Profile{Version: m.Version, Auth: m.Auth, Hooks: m.Hooks, URL: m.URL, CACert: m.CACert}
+	p := Profile{Adapter: m.Adapter, Version: m.Version, Auth: m.Auth, Hooks: m.Hooks, URL: m.URL, CACert: m.CACert}
 	if m.RequestTimeout != nil {
 		d, err := time.ParseDuration(*m.RequestTimeout)
 		if err != nil || d <= 0 {
