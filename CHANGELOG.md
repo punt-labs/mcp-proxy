@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `--config biff` discovers the local Biff daemon for authenticated MCP
+  connections and HTTP hooks when no profile file or URL is supplied.
+  Mutual authentication keeps the run token local, including on reconnect.
+  Health checks verify the daemon and query `/health` without a Claude session.
+  Biff MCP requires a session ID. Only hooks forward `CLAUDE_PID` as the run.
+
 ## [0.6.0] - 2026-12-11
 
 ### Fixed

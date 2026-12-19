@@ -1102,6 +1102,38 @@ itself, so the proxy has no reason to infer it.
   does not set it for MCP servers, so a present value was inherited from
   an outer Claude Code and names the wrong run.
 
+## DES-023: Automatic local Biff connections
+
+Only `--config biff` without a profile file or positional URL selects the
+local daemon. Read its private run directory and construct a numeric loopback
+address. Never merge these credentials with configured destinations or follow
+redirects. Each new connection gets a fresh request ID.
+
+Another process could occupy a stale daemon port. Keep `serve.token` local
+as the HMAC-SHA256 key. Before each upgrade or hook, POST a fresh nonce
+to `/auth/challenge` and verify the daemon's proof in constant time. Only
+then POST the client proof to `/auth/bind`. Use the resulting bearer once.
+Both proofs follow `biff.wire.frame_proof.Handshake`, with distinct role
+labels and reversed nonce order. The daemon prefixes the client nonce with
+`127.0.0.1:PORT:` in its proof, using its listening socket. The proxy checks
+against its configured port. A proof from a different port cannot authorize
+the exchange. Reconnect repeats the exchange.
+
+Health checks verify the daemon proof and then call `GET /health`. They
+require no client binding or MCP session. A successful HTTP status alone
+cannot establish the identity of a listener on a stale port.
+
+Biff reads identity from headers on both WebSocket upgrades and HTTP hook
+requests. MCP requires a session ID and omits the run, including on reconnect.
+Only hooks supply the run. As DES-022 describes, an MCP server can inherit
+an outer `CLAUDE_PID`. Claiming that PID could displace the active run.
+A hook may supply its session in the JSON body
+when the environment lacks it. Forward the original bytes and return the
+daemon's text directly, since these hooks do not use JSON-RPC.
+Startup and resume send the plugin root and the names of enabled channel
+flags so the daemon can name the right polling command. No provider
+credentials are included.
+
 ## Prior Art
 
 ### SageOx (sageox/ox) — closest match

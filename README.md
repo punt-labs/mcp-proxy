@@ -170,6 +170,31 @@ Authorization = "Bearer <token>"
 
 The file must have `0600` permissions or stricter; the proxy exits with an error if it does not. If the file or the `[<profile>]` section is missing, the proxy uses `ws://localhost:8420/mcp`. A URL on the command line takes precedence over `url`; the headers and `ca_cert` still apply.
 
+### Local Biff daemon
+
+`mcp-proxy --config biff` has a separate default when there is no
+`biff.toml` and no command-line URL. It reads `serve.port` (default `8424`)
+and `serve.token` from `~/.punt-labs/biff/run/` and connects to
+`ws://127.0.0.1:<port>/mcp`. Keep the directory private (`0700`) and
+its files at `0600`. An explicit URL or profile keeps the generic
+WebSocket behavior and receives no automatic Biff credentials.
+
+`mcp-proxy --config biff --hook SessionStart` sends the original JSON
+to `POST /hooks/SessionStart` on that daemon. It copies a successful
+response to stdout as plain text. `--async` waits for the HTTP status
+and discards the body. The run token stays local. Each connection or hook
+verifies the daemon through `/auth/challenge`, proves possession of the
+token to `/auth/bind`, and sends the returned single-use bearer, `X-Request-ID`,
+`X-Biff-Cwd`, and `X-Biff-Session`. Biff MCP requires a usable
+`CLAUDE_CODE_SESSION_ID` and ignores `CLAUDE_PID`, which can belong to an
+outer Claude process. Hooks alone send `X-Biff-Run` when `CLAUDE_PID` is
+usable. They fall back to the payload's `session_id` when the environment
+supplies no usable session.
+
+`mcp-proxy --config biff --health` works outside Claude. It verifies the
+daemon's proof and requires HTTP 200 from `GET /health` within a shared
+five-second deadline. It skips `/auth/bind` and `/mcp` and sends no identity.
+
 ### Diagnostics and Usage
 
 Proxy, hook, and health diagnostics are written at INFO and above to

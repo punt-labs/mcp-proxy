@@ -4,13 +4,16 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/punt-labs/mcp-proxy/internal/config"
+	"github.com/punt-labs/mcp-proxy/internal/hook"
 	"github.com/punt-labs/mcp-proxy/internal/reconnect"
+	"github.com/punt-labs/mcp-proxy/internal/session"
 )
 
 // flags holds the parsed root-command flag state. Kept as a value type so
@@ -43,7 +46,8 @@ func newRootCmd(stdin io.Reader, stdout, stderr io.Writer) (*cobra.Command, *fla
 The default mode is the long-running MCP bridge: JSON-RPC on stdin/stdout
 is forwarded to the daemon over WebSocket. --health performs a one-shot
 liveness dial. --hook forwards a single event payload from stdin to the
-daemon's /hook endpoint.`,
+daemon's /hook endpoint. Without a profile file or URL, --config biff
+uses the local Biff daemon and sends hooks by HTTP POST to /hooks/<event>.`,
 		Args:          maxOneURL,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -193,6 +197,33 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 			}
 			prof = p
 		}
+		// Never attach discovered credentials to a caller-supplied URL.
+		if prof.LocalBiff && len(args) == 0 {
+			b, err := config.LoadBiff()
+			if err != nil {
+				return &profileRejectedError{err: err}
+			}
+			sessionLogger := logger.With("component", toolName+".session")
+			switch role {
+			case "health":
+				if err := b.Health(ctx); err != nil {
+					return fmt.Errorf("health check failed: %w", err)
+				}
+				_, _ = fmt.Fprintln(stderr, "mcp-proxy: ok")
+				return nil
+			case "hook":
+				id := session.HookFromEnv(os.LookupEnv, sessionLogger)
+				return hook.RunBiff(ctx, b, id, f.hookEvent, f.hookAsync, stdin, stdout, logger)
+			default:
+				// Only hooks know the current run. MCP may inherit an outer PID.
+				id := session.ProxyFromEnv(os.LookupEnv, sessionLogger)
+				if strings.TrimSpace(id.Session) == "" {
+					return fmt.Errorf("local Biff MCP requires a usable %s", session.SessionVar)
+				}
+				headers := func(ctx context.Context) (map[string]string, error) { return b.Headers(ctx, id) }
+				return runProxy(b.MCPURL(), headers, session.Identity{}, "", resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
+			}
+		}
 		daemonURL := resolveURL(args, prof)
 		extraHeaders := prof.Headers
 		caCert := prof.CACert
@@ -202,7 +233,9 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 		case "hook":
 			return runHook(daemonURL, f.hookEvent, f.hookAsync, extraHeaders, caCert, stdin, stdout, stderr, logger)
 		default:
-			return runProxy(daemonURL, extraHeaders, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
+			id := session.ProxyFromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
+			headers := func(context.Context) (map[string]string, error) { return extraHeaders, nil }
+			return runProxy(daemonURL, headers, id, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
 		}
 	})
 }
