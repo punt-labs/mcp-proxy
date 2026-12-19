@@ -1134,6 +1134,26 @@ Startup and resume send the plugin root and the names of enabled channel
 flags so the daemon can name the right polling command. No provider
 credentials are included.
 
+## DES-024: Products select proxy capabilities through named profiles
+
+**Decision.** The product distributes a profile. The proxy validates a
+versioned set of supported combinations before opening a connection. The
+daemon enforces its authentication and authorization policy. Profile names
+identify files and sections. They do not select product logic in version 1.
+
+**Alternatives.** Selecting a transport by product name would require a new
+proxy release for each product. Allowing arbitrary executable configuration
+would put product logic and secret handling inside the proxy. Inferring
+security policy from a missing file could send credentials to the wrong port.
+
+**Outcome.** A launcher can require version 1 even when there is no file.
+An installer can check syntax and capabilities without a live daemon or token.
+The initial combination is static WebSocket MCP, Claude identity, optional
+WebSocket hooks and explicit authentication. Reject unsupported schemes
+instead of substituting a weaker one. Keep unversioned consumers working
+during migration. The automatic local connection in DES-023 remains a
+transition until its consumer installs an equivalent profile.
+
 ## Prior Art
 
 ### SageOx (sageox/ox) — closest match

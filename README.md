@@ -115,7 +115,7 @@ Then, in your Claude Code MCP configuration, run `mcp-proxy` with the daemon's U
 
 ## Commands
 
-The daemon URL is given as a positional argument or through `--config <profile>` (see [Config File](#config-file)). A URL on the command line takes precedence over the profile's URL. In hook mode the URL and `--hook <event>` can appear in either order. `mcp-proxy --help` prints the full flag reference.
+The daemon URL is given as a positional argument or through `--config <profile>` (see [Config File](#config-file)). Only unversioned profiles accept URL overrides. In hook mode the URL and `--hook <event>` can appear in either order. `mcp-proxy --help` prints the full flag reference.
 
 | Invocation | What it does |
 |------------|--------------|
@@ -144,6 +144,45 @@ In proxy mode the proxy does not change message contents. It reads only the `met
 | `MCP_PROXY_TELEMETRY` | *(unset)* | `off` disables mcp-proxy usage capture. |
 
 ### Config File
+
+For new integrations, install a private TOML file named after the profile.
+For example, `~/.punt-labs/mcp-proxy/orchard.toml` contains one section:
+
+```toml
+[orchard]
+version = 1
+discovery = "static"
+url = "wss://daemon.example.org/mcp"
+transport = "websocket"
+auth = "bearer"
+harness = "claude"
+hooks = "disabled"
+request_timeout = "30s"
+```
+
+```sh
+mcp-proxy --config orchard --check-config
+mcp-proxy --config orchard --profile-version 1 --health
+mcp-proxy --config orchard --profile-version 1
+```
+
+`--check-config` validates the file offline. It does not check credentials,
+read the CA certificate or contact the daemon. Run `--health` separately.
+Include `--profile-version 1` in launchers to require the file and matching
+section even when the profile is missing. A declared version also enables
+strict validation under `--config` alone. Unknown fields and unsupported
+combinations fail before connecting. Keys are lowercase.
+
+The current version supports static WebSocket MCP endpoints and Claude
+identity. Set `hooks` to `websocket` for `/hook` or `disabled`. Supply a
+bearer token through `MCP_PROXY_TOKEN`. `auth = "none"` requires a numeric
+loopback address and an unset or empty token. Remote hosts require `wss`
+and bearer authentication. The optional `ca_cert` is an absolute path for
+`wss`. Omit credentials, queries and fragments from URLs. `request_timeout`
+is optional and `--request-timeout` overrides it. The file must belong to
+the current user and have mode `0600` or stricter.
+
+### Unversioned profiles
 
 Instead of passing a URL, you can keep connection details in a named profile:
 
