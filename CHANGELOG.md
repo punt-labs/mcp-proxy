@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Profiles can select HTTP POST hooks with a validated event path and
+  waiting or asynchronous delivery. WebSocket hooks remain available.
+
 - Private run-directory profiles discover the loopback listener and obtain
   a fresh, single-use binding on every connection.
 

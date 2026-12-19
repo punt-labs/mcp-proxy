@@ -18,6 +18,8 @@ type ProfileError struct{ Problem string }
 func (e *ProfileError) Error() string { return e.Problem }
 
 type manifest struct {
+	HookPath string `toml:"hook_path"`
+	HookMode string `toml:"hook_mode"`
 	RunDirectory
 	Version   int    `toml:"version"`
 	Discovery string `toml:"discovery"`
@@ -77,7 +79,7 @@ func (m manifest) resolve() (Profile, error) {
 		return Profile{}, &ProfileError{Problem: "unsupported discovery strategy"}
 	case m.Transport != "websocket":
 		return Profile{}, &ProfileError{Problem: "unsupported MCP transport"}
-	case m.Hooks != "websocket" && m.Hooks != "disabled":
+	case m.Hooks != "websocket" && m.Hooks != "disabled" && m.Hooks != "http":
 		return Profile{}, &ProfileError{Problem: "unsupported hook transport"}
 	case m.Discovery == "static" && m.Auth != "bearer" && m.Auth != "none":
 		return Profile{}, &ProfileError{Problem: "unsupported authentication scheme"}
@@ -85,10 +87,15 @@ func (m manifest) resolve() (Profile, error) {
 	if err := m.Validate(); err != nil {
 		return Profile{}, &ProfileError{Problem: err.Error()}
 	}
+	if err := m.validateHooks(); err != nil {
+		return Profile{}, err
+	}
 	if err := m.validateEndpoint(); err != nil {
 		return Profile{}, err
 	}
 	p := Profile{RunDirectory: m.RunDirectory, Adapter: m.Adapter, Version: m.Version, Auth: m.Auth, Hooks: m.Hooks, URL: m.URL, CACert: m.CACert}
+	p.HookPath = m.HookPath
+	p.HookMode = m.HookMode
 	if m.RequestTimeout != nil {
 		d, err := time.ParseDuration(*m.RequestTimeout)
 		if err != nil || d <= 0 {
@@ -97,6 +104,26 @@ func (m manifest) resolve() (Profile, error) {
 		p.RequestTimeout = d
 	}
 	return p, nil
+}
+
+func (m manifest) validateHooks() error {
+	if m.Hooks != "http" {
+		if m.HookPath != "" || m.HookMode != "" {
+			return &ProfileError{Problem: "HTTP hook settings require hooks=http"}
+		}
+		return nil
+	}
+	if m.HookMode != "" && m.HookMode != "wait" && m.HookMode != "async" {
+		return &ProfileError{Problem: "invalid hook_mode"}
+	}
+	prefix, ok := strings.CutSuffix(m.HookPath, "/{event}")
+	if !ok || !endpointPath.MatchString(prefix) {
+		return &ProfileError{Problem: "hook_path must be an absolute path ending in /{event}"}
+	}
+	if m.Harness == "claude" && m.Session == "" {
+		return &ProfileError{Problem: "Claude HTTP hooks require session_header"}
+	}
+	return nil
 }
 
 func (m manifest) validateEndpoint() error {

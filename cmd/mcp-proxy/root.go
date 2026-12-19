@@ -301,6 +301,9 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 			}
 			return runHealthCheck(ctx, daemonURL, extraHeaders, caCert, stderr, logger)
 		case "hook":
+			if prof.Hooks == "http" {
+				return hook.Post(ctx, prof, f.hookEvent, f.hookAsync, extraHeaders, stdin, stdout, logger)
+			}
 			return runHook(daemonURL, f.hookEvent, f.hookAsync, id, extraHeaders, caCert, stdin, stdout, stderr, logger)
 		default:
 			prepare := func(ctx context.Context) (string, map[string]string, error) {

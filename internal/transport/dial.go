@@ -206,21 +206,11 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 	// is always a configuration mistake — don't silently fall back to system roots.
 	// CA certs only apply to TLS connections; ws:// never does a TLS handshake.
 	if caCertPath != "" && u.Scheme == "wss" {
-		tlsCfg, err := tlsConfigWithCA(caCertPath)
+		tr, err := WithCA(caCertPath)
 		if err != nil {
 			return nil, err
 		}
-		base, ok := http.DefaultTransport.(*http.Transport)
-		if !ok {
-			// Should not happen in normal operation, but don't panic.
-			opts.HTTPClient = &http.Client{
-				Transport: &http.Transport{TLSClientConfig: tlsCfg},
-			}
-		} else {
-			t := base.Clone()
-			t.TLSClientConfig = tlsCfg
-			opts.HTTPClient = &http.Client{Transport: t}
-		}
+		opts.HTTPClient = &http.Client{Transport: tr}
 		logger.Debug("Using custom CA certificate")
 	} else if caCertPath != "" {
 		logger.Debug("ignoring ca_cert for non-TLS scheme", "scheme", u.Scheme)
@@ -282,6 +272,21 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 	}
 
 	return conn, nil
+}
+
+// WithCA preserves the caller's HTTPS proxy and timeouts when
+// installing a private authority for either WebSocket or HTTP requests.
+func WithCA(path string) (*http.Transport, error) {
+	cfg, err := tlsConfigWithCA(path)
+	if err != nil {
+		return nil, err
+	}
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = base.Clone()
+	}
+	tr.TLSClientConfig = cfg
+	return tr, nil
 }
 
 // tlsConfigWithCA builds a tls.Config that trusts only the CA cert at path.
