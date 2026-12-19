@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Private run-directory profiles discover the loopback listener and obtain
+  a fresh, single-use binding on every connection.
+
 - Versioned profiles select Claude identity headers or `harness = "none"`.
 
 - `--check-config` validates a versioned TOML profile offline. Use

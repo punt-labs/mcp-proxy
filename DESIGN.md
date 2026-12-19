@@ -1165,6 +1165,17 @@ The daemon interprets subagents and session transitions. A new hook after
 never promotes an inherited PID to a run. Other hosts can omit all Claude
 context, and health checks always do so.
 
+## DES-026: Resolve the local endpoint and proof together
+
+Selecting a profile by product name would tie new consumers to releases.
+Instead, a private run directory selects the loopback port, and the profile
+names the proof namespace and local routes. The version 1 listener verifies
+the existing two-nonce handshake with `<namespace>-daemon-v1` and
+`<namespace>-client-v1` labels. The proof covers the listening port.
+On reconnect the proxy resolves the address and credential as a pair.
+It discards the previous ticket. Static profiles continue to select their
+own authentication, and neither path can switch strategies on a failure.
+
 ## Prior Art
 
 ### SageOx (sageox/ox) — closest match

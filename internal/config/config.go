@@ -24,7 +24,8 @@ const DefaultURL = "ws://localhost:8420/mcp"
 
 // Profile holds the resolved configuration for a named profile.
 type Profile struct {
-	Adapter session.Adapter
+	RunDirectory RunDirectory
+	Adapter      session.Adapter
 	// Version is zero for the original unversioned profile format.
 	Version int
 	Auth    string
