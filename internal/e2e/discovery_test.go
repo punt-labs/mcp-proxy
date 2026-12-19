@@ -65,7 +65,7 @@ func TestProfileDiscovery(t *testing.T) {
 			defer mu.Lock()
 			d.Server.Config.Handler.ServeHTTP(w, r)
 		default:
-			t.Errorf("unexpected route %s", r.URL.Path)
+			assert.Fail(t, "unexpected discovery route", "%s", r.URL.Path)
 			w.WriteHeader(404)
 		}
 	}))
