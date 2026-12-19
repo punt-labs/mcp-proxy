@@ -19,11 +19,13 @@ import (
 // flags holds the parsed root-command flag state. Kept as a value type so
 // tests can construct it directly.
 type flags struct {
-	profile     string
-	health      bool
-	hookEvent   string
-	hookAsync   bool
-	showVersion bool
+	profile        string
+	profileVersion string
+	checkConfig    bool
+	health         bool
+	hookEvent      string
+	hookAsync      bool
+	showVersion    bool
 
 	// requestTimeoutSet records that --request-timeout was given, so that it
 	// beats the profile and only an explicit value is validated.
@@ -61,6 +63,9 @@ uses the local Biff daemon and sends hooks by HTTP POST to /hooks/<event>.`,
 			f.requestTimeoutSet = cmd.Flags().Changed("request-timeout")
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("profile-version") && f.profileVersion != "1" {
+				return &usageError{msg: "unsupported profile version"}
+			}
 			configSet := cmd.Flags().Changed("config")
 			hookSet := cmd.Flags().Changed("hook")
 			return dispatch(cmd.Context(), f, configSet, hookSet, args, stdin, stdout, stderr)
@@ -70,6 +75,10 @@ uses the local Biff daemon and sends hooks by HTTP POST to /hooks/<event>.`,
 	fs := cmd.Flags()
 	fs.StringVar(&f.profile, "config", "",
 		"Load URL and headers from ~/.punt-labs/mcp-proxy/<profile>.toml")
+	fs.StringVar(&f.profileVersion, "profile-version", "",
+		"Require a versioned profile (1) with no discovery fallback")
+	fs.BoolVar(&f.checkConfig, "check-config", false,
+		"Validate a versioned --config profile without connecting")
 	fs.BoolVar(&f.health, "health", false,
 		"Health check: dial, close, exit 0/1")
 	fs.StringVar(&f.hookEvent, "hook", "",
@@ -120,6 +129,12 @@ func wrapFlagError(_ *cobra.Command, err error) error {
 // *cobra.Command is in scope. dispatch takes them as plain bools so the
 // function has no cobra dependency and stays trivially testable.
 func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if (f.checkConfig || f.profileVersion == "1") && (!configSet || f.showVersion) {
+		return &usageError{msg: "profile options require --config"}
+	}
+	if f.checkConfig && (f.health || hookSet || f.hookAsync || f.requestTimeoutSet || len(args) > 0) {
+		return &usageError{msg: "--check-config only accepts a profile"}
+	}
 	if f.showVersion {
 		if f.profile != "" || f.health || f.hookEvent != "" || f.hookAsync || f.requestTimeoutSet || len(args) > 0 {
 			return &usageError{msg: "--version takes no other arguments"}
@@ -173,6 +188,13 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 		return &usageError{msg: "daemon URL required (or use --config)"}
 	}
 
+	if f.checkConfig {
+		if _, err := config.LoadVersioned(f.profile); err != nil {
+			return &profileRejectedError{err: err}
+		}
+		_, _ = fmt.Fprintln(stdout, "profile v1: ok")
+		return nil
+	}
 	role := "proxy"
 	switch {
 	case f.health:
@@ -191,11 +213,20 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 	return observeOperation(logger, role, settings, func() error {
 		var prof config.Profile
 		if f.profile != "" {
-			p, err := config.Load(f.profile)
+			load := config.Load
+			if f.profileVersion == "1" {
+				load = config.LoadVersioned
+			}
+			p, err := load(f.profile)
 			if err != nil {
 				return &profileRejectedError{err: err}
 			}
 			prof = p
+			if prof.Version != 0 {
+				if err := prof.ValidateInvocation(len(args) > 0, hookSet, os.LookupEnv); err != nil {
+					return &profileRejectedError{err: err}
+				}
+			}
 		}
 		// Never attach discovered credentials to a caller-supplied URL.
 		if prof.LocalBiff && len(args) == 0 {
