@@ -185,9 +185,15 @@ response to stdout as plain text. `--async` waits for the HTTP status
 and discards the body. The run token stays local. Each connection or hook
 verifies the daemon through `/auth/challenge`, proves possession of the
 token to `/auth/bind`, and sends the returned single-use bearer, `X-Request-ID`,
-`X-Biff-Cwd`, and the available `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID`
-as `X-Biff-Session` and `X-Biff-Run`. A hook falls back to the payload's
-`session_id` when the environment supplies no usable session.
+`X-Biff-Cwd`, and `X-Biff-Session`. Biff MCP requires a usable
+`CLAUDE_CODE_SESSION_ID` and ignores `CLAUDE_PID`, which can belong to an
+outer Claude process. Hooks alone send `X-Biff-Run` when `CLAUDE_PID` is
+usable. They fall back to the payload's `session_id` when the environment
+supplies no usable session.
+
+`mcp-proxy --config biff --health` works outside Claude. It verifies the
+daemon's proof and requires HTTP 200 from `GET /health` within a shared
+five-second deadline. It skips `/auth/bind` and `/mcp` and sends no identity.
 
 ### Diagnostics and Usage
 

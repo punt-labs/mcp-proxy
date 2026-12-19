@@ -36,17 +36,53 @@ func (b Biff) mac(label, first, second string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (b Biff) bind(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+const biffAuthTimeout = 5 * time.Second
+
+var biffClient = http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// Health verifies the listener before probing liveness. No client proof,
+// bearer or session is needed for the daemon's public health endpoint.
+func (b Biff) Health(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, biffAuthTimeout)
 	defer cancel()
+	if _, _, err := b.challenge(ctx); err != nil {
+		return fmt.Errorf("verifying Biff daemon: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", b.port), nil)
+	if err != nil {
+		return fmt.Errorf("building health request: %w", err)
+	}
+	req.Header.Set("X-Request-ID", randomHex())
+	resp, err := biffClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("checking Biff health: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("checking Biff health: HTTP status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (b Biff) challenge(ctx context.Context) (string, string, error) {
 	client := randomHex()
 	proof, err := b.authPost(ctx, "challenge", map[string]string{"client_nonce": client})
 	if err != nil {
-		return "", fmt.Errorf("challenging daemon: %w", err)
+		return "", "", fmt.Errorf("challenging daemon: %w", err)
 	}
 	daemon := proof["daemon_nonce"]
 	if !daemonNonceShape.MatchString(daemon) || !hmac.Equal([]byte(proof["mac"]), []byte(b.mac("biffd-daemon-v1", client, daemon))) {
-		return "", errors.New("invalid Biff daemon proof")
+		return "", "", errors.New("invalid Biff daemon proof")
+	}
+	return client, daemon, nil
+}
+
+func (b Biff) bind(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, biffAuthTimeout)
+	defer cancel()
+	client, daemon, err := b.challenge(ctx)
+	if err != nil {
+		return "", fmt.Errorf("verifying Biff daemon: %w", err)
 	}
 	result, err := b.authPost(ctx, "bind", map[string]string{"daemon_nonce": daemon, "mac": b.mac("biffd-client-v1", daemon, client)})
 	if err != nil {
@@ -71,8 +107,7 @@ func (b Biff) authPost(ctx context.Context, action string, fields map[string]str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Request-ID", randomHex())
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
+	resp, err := biffClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("posting auth request: %w", err)
 	}

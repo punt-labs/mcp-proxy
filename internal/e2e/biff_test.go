@@ -100,6 +100,77 @@ func biffCommand(t *testing.T, bin, endpoint, session string, args ...string) *e
 
 func TestBiff(t *testing.T) {
 	bin := binaryPath(t)
+	for _, tc := range []struct {
+		name, session, pid string
+		status             int
+		spoof              bool
+		want               string
+	}{
+		{"outside Claude", "", "", 200, false, ""},
+		{"inside Claude", "active", "1234", 200, false, ""},
+		{"spoofed healthy endpoint", "", "", 200, true, "invalid Biff daemon proof"},
+		{"unhealthy", "", "", 503, false, "HTTP status 503"},
+		{"redirect", "", "", 307, false, "HTTP status 307"},
+	} {
+		t.Run("health/"+tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				requests = append(requests, r.Method+" "+r.RequestURI)
+				dump, err := httputil.DumpRequest(r, true)
+				assert.NoError(t, err)
+				assert.NotContains(t, string(dump), biffToken)
+				for _, name := range []string{"Authorization", "Upgrade", "X-Biff-Session", "X-Biff-Run", "X-Biff-Cwd"} {
+					assert.Empty(t, r.Header.Values(name), name)
+				}
+				switch r.RequestURI {
+				case "/auth/challenge":
+					var fields map[string]string
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields))
+					daemon := strings.Repeat("a", 32)
+					mac := testMAC("biffd-daemon-v1" + fields["client_nonce"] + daemon)
+					if tc.spoof {
+						mac = strings.Repeat("0", 64)
+					}
+					_, _ = fmt.Fprintf(w, `{"daemon_nonce":%q,"mac":%q}`, daemon, mac)
+				case "/health":
+					w.Header().Set("Location", "/unexpected")
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, `{"status":"ok"}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			cmd := biffCommand(t, bin, srv.URL, tc.session, "--health")
+			cmd.Env = declare(cmd.Env, tc.session, tc.pid)
+			out, err := cmd.CombinedOutput()
+			mu.Lock()
+			defer mu.Unlock()
+			want := []string{"POST /auth/challenge"}
+			if !tc.spoof {
+				want = append(want, "GET /health")
+			}
+			assert.Equal(t, want, requests)
+			assert.NotContains(t, string(out), biffToken)
+			if tc.want == "" {
+				require.NoError(t, err, string(out))
+				assert.Equal(t, "mcp-proxy: ok\n", string(out))
+			} else {
+				require.Error(t, err)
+				assert.Contains(t, string(out), tc.want)
+			}
+		})
+	}
+	t.Run("missing session", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { assert.Fail(t, "contacted daemon without a session") }))
+		defer srv.Close()
+		out, err := biffCommand(t, bin, srv.URL, "").CombinedOutput()
+		require.Error(t, err)
+		assert.Contains(t, string(out), "CLAUDE_CODE_SESSION_ID")
+	})
 	t.Run("auth redirect", func(t *testing.T) {
 		target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { assert.Fail(t, "followed auth redirect") }))
 		defer target.Close()
@@ -139,35 +210,41 @@ func TestBiff(t *testing.T) {
 			assert.NotContains(t, string(out), biffToken)
 		})
 	}
-	t.Run("bridge", func(t *testing.T) {
-		d := testutil.NewMockDaemon()
-		defer d.Close()
-		srv := biffServer(t, d.Server.Config.Handler)
-		defer srv.Close()
-		cmd := biffCommand(t, bin, srv.URL, "bridge-id")
-		stdin, err := cmd.StdinPipe()
-		require.NoError(t, err)
-		stdout := &testutil.SafeBuffer{}
-		cmd.Stdout = stdout
-		require.NoError(t, cmd.Start())
-		_, err = fmt.Fprintln(stdin, `{"jsonrpc":"2.0","method":"ping","id":1}`)
-		require.NoError(t, err)
-		require.True(t, waitForLines(stdout, 1, 2*time.Second))
-		assert.Equal(t, "Bearer binding_1", d.AuthHeader())
-		d.CloseConn()
-		require.Eventually(t, func() bool { return d.AuthHeader() == "Bearer binding_2" }, 2*time.Second, 10*time.Millisecond)
-		require.NoError(t, stdin.Close())
-		require.NoError(t, cmd.Wait())
-		assert.Equal(t, "bridge-id", d.Header("X-Biff-Session"))
-		assert.Equal(t, "1234", d.Header("X-Biff-Run"))
-		assert.Equal(t, cmd.Dir, d.Header("X-Biff-Cwd"))
-		assert.NotEmpty(t, d.Header("X-Request-ID"))
-		require.Len(t, d.Queries(), 2)
-		assert.Empty(t, d.Queries()[0])
-	})
-	for _, tc := range []struct{ name, env, want string }{
-		{"fallback", "", "payload-id"},
-		{"override", "env-id", "env-id"},
+	for _, pid := range []string{"1234", ""} {
+		t.Run("bridge/pid-"+pid, func(t *testing.T) {
+			d := testutil.NewMockDaemon()
+			defer d.Close()
+			srv := biffServer(t, d.Server.Config.Handler)
+			defer srv.Close()
+			cmd := biffCommand(t, bin, srv.URL, "bridge-id")
+			cmd.Env = declare(cmd.Env, "bridge-id", pid)
+			stdin, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			stdout := &testutil.SafeBuffer{}
+			cmd.Stdout = stdout
+			require.NoError(t, cmd.Start())
+			_, err = fmt.Fprintln(stdin, `{"jsonrpc":"2.0","method":"ping","id":1}`)
+			require.NoError(t, err)
+			require.True(t, waitForLines(stdout, 1, 2*time.Second))
+			assert.Equal(t, "Bearer binding_1", d.AuthHeader())
+			assert.Equal(t, "bridge-id", d.Header("X-Biff-Session"))
+			assert.Empty(t, d.Header("X-Biff-Run"))
+			d.CloseConn()
+			require.Eventually(t, func() bool { return d.AuthHeader() == "Bearer binding_2" }, 2*time.Second, 10*time.Millisecond)
+			require.NoError(t, stdin.Close())
+			require.NoError(t, cmd.Wait())
+			assert.Equal(t, "bridge-id", d.Header("X-Biff-Session"))
+			assert.Empty(t, d.Header("X-Biff-Run"))
+			assert.Equal(t, cmd.Dir, d.Header("X-Biff-Cwd"))
+			assert.NotEmpty(t, d.Header("X-Request-ID"))
+			require.Len(t, d.Queries(), 2)
+			assert.Empty(t, d.Queries()[0])
+		})
+	}
+	for _, tc := range []struct{ name, env, want, pid string }{
+		{"fallback", "", "payload-id", "1234"},
+		{"override", "env-id", "env-id", "1234"},
+		{"hook without PID", "env-id", "env-id", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const payload = " { \"session_id\": \"payload-id\" }\n"
@@ -177,7 +254,7 @@ func TestBiff(t *testing.T) {
 				assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 				assert.Equal(t, "Bearer binding_1", r.Header.Get("Authorization"))
 				assert.Equal(t, tc.want, r.Header.Get("X-Biff-Session"))
-				assert.Equal(t, "1234", r.Header.Get("X-Biff-Run"))
+				assert.Equal(t, tc.pid, r.Header.Get("X-Biff-Run"))
 				assert.NotEmpty(t, r.Header.Get("X-Request-ID"))
 				body, err := io.ReadAll(r.Body)
 				assert.NoError(t, err)
@@ -186,6 +263,7 @@ func TestBiff(t *testing.T) {
 			}))
 			defer srv.Close()
 			cmd := biffCommand(t, bin, srv.URL, tc.env, "--hook", "SessionStart")
+			cmd.Env = declare(cmd.Env, tc.env, tc.pid)
 			cmd.Stdin = strings.NewReader(payload)
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr

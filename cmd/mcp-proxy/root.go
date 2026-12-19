@@ -203,17 +203,23 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 			if err != nil {
 				return &profileRejectedError{err: err}
 			}
-			id := session.HookFromEnv(os.LookupEnv, logger.With("component", toolName+".session"))
+			sessionLogger := logger.With("component", toolName+".session")
 			switch role {
 			case "health":
-				headers, err := b.Headers(ctx, id)
-				if err != nil {
-					return fmt.Errorf("authorizing health check: %w", err)
+				if err := b.Health(ctx); err != nil {
+					return fmt.Errorf("health check failed: %w", err)
 				}
-				return runHealthCheck(ctx, b.MCPURL(), headers, "", stderr, logger)
+				_, _ = fmt.Fprintln(stderr, "mcp-proxy: ok")
+				return nil
 			case "hook":
+				id := session.HookFromEnv(os.LookupEnv, sessionLogger)
 				return hook.RunBiff(ctx, b, id, f.hookEvent, f.hookAsync, stdin, stdout, logger)
 			default:
+				// Only hooks know the current run. MCP may inherit an outer PID.
+				id := session.ProxyFromEnv(os.LookupEnv, sessionLogger)
+				if strings.TrimSpace(id.Session) == "" {
+					return fmt.Errorf("local Biff MCP requires a usable %s", session.SessionVar)
+				}
 				headers := func(ctx context.Context) (map[string]string, error) { return b.Headers(ctx, id) }
 				return runProxy(b.MCPURL(), headers, session.Identity{}, "", resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
 			}

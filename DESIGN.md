@@ -1116,10 +1116,15 @@ then POST the client proof to `/auth/bind`. Use the resulting bearer once.
 Both proofs follow `biff.wire.frame_proof.Handshake`, with distinct role
 labels and reversed nonce order. Reconnect repeats the exchange.
 
+Health checks verify the daemon proof and then call `GET /health`. They
+require no client binding or MCP session. A successful HTTP status alone
+cannot establish the identity of a listener on a stale port.
+
 Biff reads identity from headers on both WebSocket upgrades and HTTP hook
-requests. Unlike DES-022's generic protocol, Biff accepts the declared run
-on both. An inherited `CLAUDE_PID` can name an outer session. The daemon
-must treat it as a hint. A hook may supply its session in the JSON body
+requests. MCP requires a session ID and omits the run, including on reconnect.
+Only hooks supply the run. As DES-022 describes, an MCP server can inherit
+an outer `CLAUDE_PID`. Claiming that PID could displace the active run.
+A hook may supply its session in the JSON body
 when the environment lacks it. Forward the original bytes and return the
 daemon's text directly, since these hooks do not use JSON-RPC.
 
