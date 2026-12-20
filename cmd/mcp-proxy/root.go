@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,6 +17,7 @@ import (
 	"github.com/punt-labs/mcp-proxy/internal/hook"
 	"github.com/punt-labs/mcp-proxy/internal/reconnect"
 	"github.com/punt-labs/mcp-proxy/internal/session"
+	"github.com/punt-labs/mcp-proxy/internal/streamable"
 )
 
 // flags holds the parsed root-command flag state. Kept as a value type so
@@ -43,8 +46,8 @@ func newRootCmd(stdin io.Reader, stdout, stderr io.Writer) (*cobra.Command, *fla
 
 	cmd := &cobra.Command{
 		Use:   "mcp-proxy [flags] [daemon-url]",
-		Short: "Bridge MCP stdio to a shared daemon over WebSocket.",
-		Long: `mcp-proxy bridges MCP stdio to a shared daemon over WebSocket.
+		Short: "Bridge MCP stdio to a shared daemon over WebSocket or Streamable HTTP.",
+		Long: `mcp-proxy bridges MCP stdio to a shared daemon over WebSocket or Streamable HTTP.
 
 The default mode is the long-running MCP bridge: JSON-RPC on stdin/stdout
 is forwarded to the daemon over WebSocket. --health performs a one-shot
@@ -247,6 +250,23 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 			if mapped != nil {
 				extraHeaders = mapped
 			}
+		}
+		if prof.StreamableHTTP() {
+			endpoint := streamable.Endpoint{URL: daemonURL, CA: caCert, Headers: extraHeaders, Session: id.Session, Timeout: resolveRequestTimeout(f, prof)}
+			if prof.Auth == "bearer" {
+				endpoint.Token = os.Getenv("MCP_PROXY_TOKEN")
+			}
+			ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			if role == "health" {
+				if err := endpoint.Health(ctx); err != nil {
+					return fmt.Errorf("health check failed: %w", err)
+				}
+				_, _ = fmt.Fprintln(stderr, "mcp-proxy: ok")
+				return nil
+			}
+			go forceExitOnSecondSignal(ctx, stderr)
+			return endpoint.Run(ctx, stdin, stdout)
 		}
 		switch role {
 		case "health":
