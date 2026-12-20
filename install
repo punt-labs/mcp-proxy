@@ -1,6 +1,9 @@
 #!/bin/sh
 # Install mcp-proxy — lightweight MCP stdio-to-daemon bridge.
-# Usage: curl -fsSL https://raw.githubusercontent.com/punt-labs/mcp-proxy/main/install.sh | sh
+# Usage: see README.md's Quick Start for the pinned-SHA install command.
+# Do not distribute this file's usage line with a `/main/` URL — pin to the
+# latest release commit so a stale copy of the script still fetches a
+# release-matched installer.
 set -eu
 
 # --- Colors (disabled when not a terminal) ---
@@ -18,24 +21,11 @@ fail() { printf '  %b✗%b %s\n' "$YELLOW" "$NC" "$1"; exit 1; }
 REPO="punt-labs/mcp-proxy"
 BINARY="mcp-proxy"
 INSTALL_DIR="$HOME/.local/bin"
-MARKETPLACE_REPO="punt-labs/claude-plugins"
-MARKETPLACE_NAME="punt-labs"
+VERSION=0.7.0
 
 # --- Step 1: Prerequisites ---
 
 info "Checking prerequisites..."
-
-if command -v claude >/dev/null 2>&1; then
-  ok "claude CLI found"
-else
-  fail "'claude' CLI not found. Install Claude Code first: https://docs.anthropic.com/en/docs/claude-code"
-fi
-
-if command -v git >/dev/null 2>&1; then
-  ok "git found"
-else
-  fail "'git' not found. Install git first: https://git-scm.com/downloads"
-fi
 
 if command -v curl >/dev/null 2>&1; then
   ok "curl found"
@@ -70,12 +60,16 @@ ok "$OS/$ARCH"
 
 info "Downloading $BINARY..."
 
-DOWNLOAD_URL="https://github.com/$REPO/releases/latest/download/$ASSET"
-CHECKSUMS_URL="https://github.com/$REPO/releases/latest/download/checksums.txt"
+BASE="https://github.com/$REPO/releases/download/v$VERSION"
+DOWNLOAD_URL="$BASE/$ASSET"
+CHECKSUMS_URL="$BASE/checksums.txt"
 
-TMPDIR_DL="$(mktemp -d)"
+mkdir -p "$INSTALL_DIR"
+[ ! -d "$INSTALL_DIR/$BINARY" ] || fail "$INSTALL_DIR/$BINARY is a directory"
+TMPDIR_DL="$(mktemp -d "$INSTALL_DIR/.mcp-proxy.XXXXXXXX")"
 cleanup_tmpdir() { rm -rf "$TMPDIR_DL"; }
-trap cleanup_tmpdir EXIT INT TERM
+trap cleanup_tmpdir EXIT
+trap 'exit 1' HUP INT TERM
 
 curl -fsSL "$DOWNLOAD_URL" -o "$TMPDIR_DL/$ASSET" || fail "Failed to download $DOWNLOAD_URL"
 curl -fsSL "$CHECKSUMS_URL" -o "$TMPDIR_DL/checksums.txt" || fail "Failed to download checksums"
@@ -85,11 +79,12 @@ ok "downloaded"
 
 info "Verifying checksum..."
 
-MATCH_COUNT="$(grep -cF "  $ASSET" "$TMPDIR_DL/checksums.txt")"
-if [ "$MATCH_COUNT" -ne 1 ]; then
-  fail "Expected exactly 1 checksum for $ASSET, found $MATCH_COUNT"
-fi
-EXPECTED="$(grep -F "  $ASSET" "$TMPDIR_DL/checksums.txt" | awk '{print $1}')"
+EXPECTED="$(awk -v asset="$ASSET" '
+  $2 == asset { count++; hash = $1; fields = NF }
+  END {
+    if (count != 1 || fields != 2 || length(hash) != 64 || hash ~ /[^0-9a-f]/) exit 1
+    print hash
+  }' "$TMPDIR_DL/checksums.txt")" || fail "Expected exactly one SHA256 checksum for $ASSET"
 
 if command -v sha256sum >/dev/null 2>&1; then
   ACTUAL="$(sha256sum "$TMPDIR_DL/$ASSET" | awk '{print $1}')"
@@ -100,7 +95,7 @@ else
 fi
 
 if [ "$ACTUAL" != "$EXPECTED" ]; then
-  fail "Checksum mismatch: expected $EXPECTED, got $ACTUAL"
+  fail "SHA256 checksum mismatch: expected $EXPECTED, got $ACTUAL"
 fi
 ok "SHA256 verified"
 
@@ -108,38 +103,15 @@ ok "SHA256 verified"
 
 info "Installing to $INSTALL_DIR..."
 
-mkdir -p "$INSTALL_DIR"
+chmod 755 "$TMPDIR_DL/$ASSET"
+STAMP="$("$TMPDIR_DL/$ASSET" --version)" || fail "Cannot run downloaded binary"
+[ "$STAMP" = "$BINARY $VERSION" ] || fail "Unexpected binary version: $STAMP"
 mv "$TMPDIR_DL/$ASSET" "$INSTALL_DIR/$BINARY"
-chmod +x "$INSTALL_DIR/$BINARY"
 ok "$INSTALL_DIR/$BINARY"
 
-if ! command -v "$BINARY" >/dev/null 2>&1; then
-  warn "$INSTALL_DIR is not on your PATH"
+if [ "$(command -v "$BINARY" || true)" != "$INSTALL_DIR/$BINARY" ]; then
+  warn "$INSTALL_DIR/$BINARY is not first on your PATH"
   warn "Add this to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\""
-fi
-
-# --- Step 6: Register marketplace ---
-
-info "Registering Punt Labs marketplace..."
-
-if claude plugin marketplace list < /dev/null 2>/dev/null | grep -q "$MARKETPLACE_NAME"; then
-  ok "marketplace already registered"
-  claude plugin marketplace update "$MARKETPLACE_NAME" < /dev/null 2>/dev/null || true
-else
-  claude plugin marketplace add "$MARKETPLACE_REPO" < /dev/null || fail "Failed to register marketplace"
-  ok "marketplace registered"
-fi
-
-# --- Step 7: Verify ---
-
-info "Verifying installation..."
-
-if command -v "$BINARY" >/dev/null 2>&1; then
-  ok "$BINARY $(command -v "$BINARY")"
-elif [ -x "$INSTALL_DIR/$BINARY" ]; then
-  ok "$INSTALL_DIR/$BINARY (not yet on PATH)"
-else
-  fail "$BINARY not found after installation"
 fi
 
 # --- Done ---
