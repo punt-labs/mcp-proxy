@@ -1192,6 +1192,32 @@ On reconnect the proxy resolves the address and credential as a pair.
 It discards the previous ticket. Static profiles continue to select their
 own authentication, and neither path can switch strategies on a failure.
 
+## DES-028: One stateful Streamable HTTP session per stdio client
+
+The harness owns MCP negotiation. Forward its initialize request and return
+the server's result. Bind the session ID from the response header and the
+protocol version from the result to this process. A server ping on the
+initialization stream can precede that result. Forward the ping and POST
+the matching client response with the available session ID under the same
+deadline. Send the version header only after successful negotiation.
+A public `session_key` may route a static profile when the harness supplies
+no identity. It never
+replaces the negotiated session ID. Keep endpoint values out of errors.
+
+Wait for the server to accept `notifications/initialized` before starting
+GET and independent POSTs. A single loop owns stdout and tracks outstanding
+request IDs. Ordinary notifications, cancellations and replies to server
+requests have independent bounded queues and workers. Blocked notifications
+can then accumulate without occupying the workers that can unblock a call.
+Only raw CR and LF conflict with stdio framing. Remove these bytes after
+JSON validation, preserve all other bytes and append a single LF.
+
+A disconnected POST may already have changed server state. Report an error
+for its request ID and never replay it. Reopen a dropped notification GET
+with bounded backoff; HTTP 405 disables that stream. A 404 or changed session
+ID fails outstanding requests and ends the bridge. Only a fresh client can
+negotiate a replacement session. Cancel workers before a bounded DELETE.
+
 ## Prior Art
 
 ### SageOx (sageox/ox) — closest match

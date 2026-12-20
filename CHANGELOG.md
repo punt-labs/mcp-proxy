@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Named profiles can bridge stdio to stateful MCP Streamable HTTP servers.
+  Each process negotiates its own session and receives asynchronous events.
+  Concurrent calls can finish while another call waits or is cancelled.
+
 - Profiles can select HTTP POST hooks with a validated event path and
   waiting or asynchronous delivery. WebSocket hooks remain available.
 
