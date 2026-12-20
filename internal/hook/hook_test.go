@@ -293,7 +293,7 @@ func TestAsyncDeliveryGuarantee(t *testing.T) {
 	assert.JSONEq(t, payload, string(envelope.Params))
 }
 
-// TestNoEOFStdinDoesNotHang is a regression test for the biff DES-027 bug.
+// TestNoEOFStdinDoesNotHang is a regression test for an open stdin pipe.
 // Claude Code pipes hook payloads to stdin but doesn't always close the pipe
 // promptly. With io.ReadAll this would hang forever; with deadline-based reads
 // it completes in ~150ms.
@@ -316,7 +316,7 @@ func TestNoEOFStdinDoesNotHang(t *testing.T) {
 
 	// os.Pipe gives *os.File which supports SetReadDeadline.
 	// Write data but DON'T close the write end — simulates Claude Code
-	// not closing stdin promptly (the biff DES-027 bug condition).
+	// not closing stdin promptly.
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 	defer r.Close()

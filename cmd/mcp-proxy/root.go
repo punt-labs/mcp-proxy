@@ -49,17 +49,17 @@ func newRootCmd(stdin io.Reader, stdout, stderr io.Writer) (*cobra.Command, *fla
 The default mode is the long-running MCP bridge: JSON-RPC on stdin/stdout
 is forwarded to the daemon over WebSocket. --health performs a one-shot
 liveness dial. --hook forwards a single event payload from stdin to the
-daemon's /hook endpoint. Without a profile file or URL, --config biff
-uses the local Biff daemon and sends hooks by HTTP POST to /hooks/<event>.`,
+daemon using the configured hook transport. --config requires an installed
+profile. Omit --config to connect directly to a WebSocket URL.`,
 		Args:          maxOneURL,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		Example: `  mcp-proxy ws://localhost:8420/mcp
-  mcp-proxy --config quarry
-  mcp-proxy --health ws://localhost:8420/mcp
-  mcp-proxy --config quarry --health
-  mcp-proxy ws://localhost:8420 --hook PreToolUse < payload.json
-  mcp-proxy --config quarry --hook --async SessionEnd < payload.json`,
+		Example: `  mcp-proxy ws://localhost:9000/mcp
+  mcp-proxy --config sample --profile-version 1
+  mcp-proxy --health ws://localhost:9000/mcp
+  mcp-proxy --config sample --health
+  mcp-proxy ws://localhost:9000 --hook PreToolUse < payload.json
+  mcp-proxy --config sample --hook --async SessionEnd < payload.json`,
 		PreRun: func(cmd *cobra.Command, _ []string) {
 			f.requestTimeoutSet = cmd.Flags().Changed("request-timeout")
 		},
@@ -173,19 +173,12 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 	if f.profile == "" && configSet {
 		return &usageError{msg: "--config requires a non-empty profile name"}
 	}
-	// Same flag-shape swallow as --hook: without this, `mcp-proxy --config
-	// --help` binds profile="--help", passes the config-name regex, and
-	// config.Load silently falls back on ENOENT — the caller lands in the
-	// reconnect loop against DefaultURL. Placed after the empty-string
-	// guard so --config "" still reports "non-empty".
+	// Reject a flag swallowed as a profile name before opening a file.
 	if configSet && strings.HasPrefix(f.profile, "-") {
 		return &usageError{msg: fmt.Sprintf("--config requires a profile name; got flag-shaped %q", f.profile)}
 	}
 
-	// The old parser required a URL positional or --config for every mode.
-	// Keep that contract so `mcp-proxy` with no args exits 2, not runProxy
-	// against the default URL.
-	if len(args) == 0 && f.profile == "" {
+	if len(args) == 1 && strings.TrimSpace(args[0]) == "" || len(args) == 0 && f.profile == "" {
 		return &usageError{msg: "daemon URL required (or use --config)"}
 	}
 
@@ -229,41 +222,10 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 				}
 			}
 		}
-		// Never attach discovered credentials to a caller-supplied URL.
-		if prof.LocalBiff && len(args) == 0 {
-			b, err := config.LoadBiff()
-			if err != nil {
-				return &profileRejectedError{err: err}
-			}
-			sessionLogger := logger.With("component", toolName+".session")
-			switch role {
-			case "health":
-				if err := b.Health(ctx); err != nil {
-					return fmt.Errorf("health check failed: %w", err)
-				}
-				_, _ = fmt.Fprintln(stderr, "mcp-proxy: ok")
-				return nil
-			case "hook":
-				id := session.HookFromEnv(os.LookupEnv, sessionLogger)
-				return hook.RunBiff(ctx, b, id, f.hookEvent, f.hookAsync, stdin, stdout, logger)
-			default:
-				// Only hooks know the current run. MCP may inherit an outer PID.
-				id := session.ProxyFromEnv(os.LookupEnv, sessionLogger)
-				if strings.TrimSpace(id.Session) == "" {
-					return fmt.Errorf("local Biff MCP requires a usable %s", session.SessionVar)
-				}
-				prepare := func(ctx context.Context) (string, map[string]string, error) {
-					local, err := config.LoadBiff()
-					if err != nil {
-						return "", nil, err
-					}
-					h, err := local.Headers(ctx, id)
-					return local.MCPURL(), h, err
-				}
-				return runProxy(prepare, session.Identity{}, "", resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
-			}
-		}
 		daemonURL := resolveURL(args, prof)
+		if strings.TrimSpace(daemonURL) == "" {
+			return &profileRejectedError{err: &config.ProfileError{Problem: "daemon URL required in profile or on command line"}}
+		}
 		extraHeaders := prof.Headers
 		caCert := prof.CACert
 		var id session.Identity
@@ -322,17 +284,12 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 	})
 }
 
-// resolveURL applies the three-tier precedence: positional arg beats
-// config.URL beats config.DefaultURL. Pure so it can be table-tested in
-// isolation without a running daemon or a temp config file.
+// resolveURL allows a positional override for unversioned profiles.
 func resolveURL(args []string, prof config.Profile) string {
 	if len(args) == 1 && args[0] != "" {
 		return args[0]
 	}
-	if prof.URL != "" {
-		return prof.URL
-	}
-	return config.DefaultURL
+	return prof.URL
 }
 
 // resolveRequestTimeout applies the precedence: --request-timeout beats the

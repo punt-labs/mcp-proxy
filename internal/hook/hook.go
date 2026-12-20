@@ -33,7 +33,7 @@ var ErrDaemonError = errors.New("daemon returned error")
 var ErrInvalidPayload = errors.New("stdin is not valid JSON")
 
 // Stdin read timeouts. Claude Code pipes hook payloads to stdin but doesn't
-// always close the pipe promptly (biff DES-027). Without deadlines,
+// always close the pipe promptly. Without deadlines,
 // io.ReadAll blocks forever waiting for EOF.
 const (
 	stdinInitialTimeout    = 100 * time.Millisecond // wait for first data
@@ -224,7 +224,7 @@ func ReadPayload(r io.Reader, logger *slog.Logger) ([]byte, error) {
 // readStdin reads the hook payload from stdin using deadline-based chunked reads.
 //
 // Claude Code pipes hook payloads to stdin but doesn't always close the pipe
-// promptly (biff DES-027). A naive io.ReadAll blocks forever waiting for EOF.
+// promptly. A naive io.ReadAll blocks forever waiting for EOF.
 // This function uses SetReadDeadline (available on *os.File pipes since Go 1.19)
 // to return whatever data is available without waiting for EOF.
 //

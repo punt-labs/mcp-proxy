@@ -61,9 +61,7 @@ func (m manifest) validateLocal() error {
 }
 
 // Discover rereads both files for every connection, including reconnects.
-func (spec RunDirectory) Discover() (Local, error) { return spec.open("") }
-
-func (spec RunDirectory) open(fallback string) (Local, error) {
+func (spec RunDirectory) Discover() (Local, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Local{}, fmt.Errorf("locating home: %w", err)
@@ -88,9 +86,7 @@ func (spec RunDirectory) open(fallback string) (Local, error) {
 		return Local{}, errors.New("invalid token")
 	}
 	text, err := readPrivateFile(dir, spec.PortFile)
-	if fallback != "" && errors.Is(err, os.ErrNotExist) {
-		text = fallback
-	} else if err != nil {
+	if err != nil {
 		return Local{}, fmt.Errorf("loading port: %w", err)
 	}
 	port, err := strconv.ParseUint(text, 10, 16)

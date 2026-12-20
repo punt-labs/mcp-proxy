@@ -66,57 +66,55 @@ func TestLoadTelemetry_Retention(t *testing.T) {
 	}
 }
 
-func TestLoad_FileNotFound_Fallback(t *testing.T) {
+func TestLoad_FileNotFound_Rejected(t *testing.T) {
 	// Point HOME at a fresh dir with no config file.
 	setHome(t, t.TempDir())
 
-	p, err := config.Load("quarry")
-	require.NoError(t, err)
-	assert.Empty(t, p.URL)
-	assert.Nil(t, p.Headers)
+	_, err := config.Load("sample")
+	var rejected *config.ProfileError
+	require.ErrorAs(t, err, &rejected)
 }
 
 func TestLoad_InsecurePermissions_Error(t *testing.T) {
-	home := writeConfig(t, "quarry", `[quarry]
+	home := writeConfig(t, "sample", `[sample]
 url = "ws://example.com/mcp"
 `, 0o644)
 	setHome(t, home)
 
-	_, err := config.Load("quarry")
+	_, err := config.Load("sample")
 	require.Error(t, err)
 
 	var permErr *config.InsecurePermissionsError
 	require.ErrorAs(t, err, &permErr)
 	assert.Contains(t, permErr.Error(), "insecure permissions")
-	assert.Contains(t, permErr.Error(), "quarry.toml")
+	assert.Contains(t, permErr.Error(), "sample.toml")
 	assert.Contains(t, permErr.Error(), "permissions must be 0600 or more restrictive")
 }
 
-func TestLoad_MissingSection_Fallback(t *testing.T) {
-	home := writeConfig(t, "quarry", `[other]
+func TestLoad_MissingSection_Rejected(t *testing.T) {
+	home := writeConfig(t, "sample", `[other]
 url = "ws://other.example.com/mcp"
 `, 0o600)
 	setHome(t, home)
 
-	p, err := config.Load("quarry")
-	require.NoError(t, err)
-	assert.Empty(t, p.URL)
-	assert.Nil(t, p.Headers)
+	_, err := config.Load("sample")
+	var rejected *config.ProfileError
+	require.ErrorAs(t, err, &rejected)
 }
 
 func TestLoad_ValidFile_URLAndHeaders(t *testing.T) {
-	home := writeConfig(t, "quarry", `[quarry]
-url = "ws://okinos.user.home.lab:8420/mcp"
+	home := writeConfig(t, "sample", `[sample]
+url = "ws://daemon.example.org:9000/mcp"
 
-[quarry.headers]
+[sample.headers]
 Authorization = "Bearer test-token-123"
 X-Custom = "hello"
 `, 0o600)
 	setHome(t, home)
 
-	p, err := config.Load("quarry")
+	p, err := config.Load("sample")
 	require.NoError(t, err)
-	assert.Equal(t, "ws://okinos.user.home.lab:8420/mcp", p.URL)
+	assert.Equal(t, "ws://daemon.example.org:9000/mcp", p.URL)
 	require.NotNil(t, p.Headers)
 	assert.Equal(t, "Bearer test-token-123", p.Headers["Authorization"])
 	assert.Equal(t, "hello", p.Headers["X-Custom"])
@@ -135,22 +133,22 @@ url = "ws://remote.host:9999/mcp"
 }
 
 func TestLoad_MalformedTOML_Error(t *testing.T) {
-	home := writeConfig(t, "quarry", `this is not valid TOML ][[[`, 0o600)
+	home := writeConfig(t, "sample", `this is not valid TOML ][[[`, 0o600)
 	setHome(t, home)
 
-	_, err := config.Load("quarry")
+	_, err := config.Load("sample")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "parsing")
 }
 
 func TestLoad_RestrictivePermissions_OK(t *testing.T) {
 	// 0400 (owner read-only) is stricter than 0600 and must NOT be rejected.
-	home := writeConfig(t, "quarry", `[quarry]
+	home := writeConfig(t, "sample", `[sample]
 url = "ws://example.com/mcp"
 `, 0o400)
 	setHome(t, home)
 
-	p, err := config.Load("quarry")
+	p, err := config.Load("sample")
 	require.NoError(t, err)
 	assert.Equal(t, "ws://example.com/mcp", p.URL)
 }
@@ -177,37 +175,37 @@ url = "ws://x/mcp"
 }
 
 func TestLoad_CACert_Present(t *testing.T) {
-	home := writeConfig(t, "quarry", `[quarry]
+	home := writeConfig(t, "sample", `[sample]
 url = "wss://example.com/mcp"
-ca_cert = "/home/user/.punt-labs/mcp-proxy/quarry-ca.crt"
+ca_cert = "/home/user/.punt-labs/mcp-proxy/sample-ca.crt"
 `, 0o600)
 	setHome(t, home)
 
-	p, err := config.Load("quarry")
+	p, err := config.Load("sample")
 	require.NoError(t, err)
-	assert.Equal(t, "/home/user/.punt-labs/mcp-proxy/quarry-ca.crt", p.CACert)
+	assert.Equal(t, "/home/user/.punt-labs/mcp-proxy/sample-ca.crt", p.CACert)
 }
 
 func TestLoad_CACert_Absent(t *testing.T) {
-	home := writeConfig(t, "quarry", `[quarry]
+	home := writeConfig(t, "sample", `[sample]
 url = "ws://example.com/mcp"
 `, 0o600)
 	setHome(t, home)
 
-	p, err := config.Load("quarry")
+	p, err := config.Load("sample")
 	require.NoError(t, err)
 	assert.Empty(t, p.CACert)
 }
 
 func TestLoad_CACert_NonExistentPath_LoadedAsString(t *testing.T) {
 	// Path validation is the transport's job; config only loads the string value.
-	home := writeConfig(t, "quarry", `[quarry]
+	home := writeConfig(t, "sample", `[sample]
 url = "wss://example.com/mcp"
 ca_cert = "/does/not/exist/ca.crt"
 `, 0o600)
 	setHome(t, home)
 
-	p, err := config.Load("quarry")
+	p, err := config.Load("sample")
 	require.NoError(t, err)
 	assert.Equal(t, "/does/not/exist/ca.crt", p.CACert)
 }

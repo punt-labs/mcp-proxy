@@ -93,7 +93,7 @@ func TestProfileDiscovery(t *testing.T) {
 				require.NoError(t, os.Symlink("other", key))
 				key = filepath.Join(dir, "other")
 			}
-			secret := biffToken
+			secret := fixtureToken
 			if tc == "wrong-peer" {
 				secret = strings.Repeat("z", 43)
 			}
@@ -103,7 +103,7 @@ func TestProfileDiscovery(t *testing.T) {
 			}
 			if tc != "reconnect" {
 				out, err := cmd.CombinedOutput()
-				assert.NotContains(t, string(out), biffToken)
+				assert.NotContains(t, string(out), fixtureToken)
 				assert.NotContains(t, string(out), secret)
 				if tc == "wrong-peer" {
 					assert.Contains(t, string(out), "invalid daemon proof")

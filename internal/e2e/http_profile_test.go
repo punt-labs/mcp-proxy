@@ -46,14 +46,14 @@ ca_cert=%q`, path), "--hook", "Guard")
 	assert.True(t, connected.Load(), "expected a CONNECT through the configured proxy")
 }
 
-func TestLegacyLongHook(t *testing.T) {
+func TestPrivateLongHook(t *testing.T) {
 	name := strings.Repeat("a", 129)
-	srv := biffServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/hooks/"+name, r.URL.Path)
+	srv := proofServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/events/"+name, r.URL.Path)
 		_, _ = io.WriteString(w, "delivered")
 	}))
 	defer srv.Close()
-	cmd := biffCommand(t, binaryPath(t), srv.URL, "sample", "--hook", name)
+	cmd := localCommand(t, srv.URL, "sample", "--hook", name)
 	cmd.Stdin = strings.NewReader(`{}`)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
@@ -167,7 +167,7 @@ hook_mode="wait"`, "--hook", "Guard")
 
 func TestHTTPHookPrivateListener(t *testing.T) {
 	const body = `{"session_id":"alpha","agent_id":"child"}`
-	srv := biffServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := proofServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/events/Guard", r.RequestURI)
 		assert.Equal(t, "alpha", r.Header.Get("X-Example-Session"))
 		assert.Equal(t, "321", r.Header.Get("X-Example-Run"))
@@ -177,13 +177,8 @@ func TestHTTPHookPrivateListener(t *testing.T) {
 		_, _ = io.WriteString(w, "allowed")
 	}))
 	defer srv.Close()
-	spec := strings.NewReplacer("orchard", "biffd", "/start", "/auth/challenge", "/finish", "/auth/bind", `hooks="disabled"`, `hooks="http"
-hook_path="/events/{event}"`).Replace(localProfile)
-	cmd := profileCmd(t, "/mcp", spec+mapped, "--hook", "Guard")
-	dir := filepath.Join(cmd.Dir, ".sample/state")
-	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "secret"), []byte(biffToken), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "listener"), []byte(strings.TrimPrefix(srv.URL, "http://127.0.0.1:")), 0o600))
+	cmd := localCommand(t, srv.URL, "alpha", "--hook", "Guard")
+	cmd.Env = declare(cmd.Env, "alpha", "321")
 	cmd.Stdin = strings.NewReader(body)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
