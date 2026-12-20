@@ -13,10 +13,16 @@
 ## Quick Start
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/punt-labs/mcp-proxy/1817fa3/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/punt-labs/mcp-proxy/af23cdbd48d27297d8170b29dd803823db5278c1/install.sh | sh
 ```
 
-The installer requires the `claude` CLI, `git`, and `curl`. It downloads the release binary for your platform, checks its SHA-256 checksum, installs it to `~/.local/bin/mcp-proxy`, and registers the Punt Labs plugin marketplace (`punt-labs/claude-plugins`) in Claude Code. Without Claude Code installed, use the manual install below.
+Both `install.sh` and `install` use `curl` and `sha256sum` or `shasum`.
+They verify the v0.7.0 binary against that release's SHA-256 manifest and
+check its version before replacing `~/.local/bin/mcp-proxy`. They leave
+your MCP client, plugins and profiles unchanged.
+
+**Upgrading:** Install each daemon's named profile before using `--config`.
+Missing profiles now fail. Direct WebSocket URLs still work.
 
 <details>
 <summary>Manual install</summary>
@@ -30,21 +36,27 @@ mkdir -p ~/.local/bin
 Download the binary. This example is for macOS on Apple silicon; replace `darwin-arm64` with `darwin-amd64`, `linux-arm64`, or `linux-amd64` to match your platform:
 
 ```bash
-curl -fsSL https://github.com/punt-labs/mcp-proxy/releases/latest/download/mcp-proxy-darwin-arm64 -o ~/.local/bin/mcp-proxy
-```
-
-Make it executable:
-
-```bash
-chmod +x ~/.local/bin/mcp-proxy
+(
+  set -eu
+  base=https://github.com/punt-labs/mcp-proxy/releases/download/v0.7.0
+  asset=mcp-proxy-darwin-arm64
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  cd "$work"
+  curl -fsSL "$base/$asset" -o "$asset"
+  curl -fsSL "$base/checksums.txt" -o checksums.txt
+  awk -v name="$asset" '$2 == name {print $1 "  " name; n++} END {exit n != 1}' checksums.txt > selected
+  shasum -a 256 -c selected
+  install -m 0755 "$asset" "$HOME/.local/bin/mcp-proxy"
+)
 ```
 
 Make sure `~/.local/bin` is on your `PATH`.
 
-Or build from source with Go:
+Or build from source with Go (reports `dev` without the release linker flags):
 
 ```bash
-go install github.com/punt-labs/mcp-proxy/cmd/mcp-proxy@latest
+CGO_ENABLED=0 go install github.com/punt-labs/mcp-proxy/cmd/mcp-proxy@v0.7.0
 ```
 
 </details>
@@ -55,7 +67,7 @@ go install github.com/punt-labs/mcp-proxy/cmd/mcp-proxy@latest
 Download the installer:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/punt-labs/mcp-proxy/1817fa3/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/punt-labs/mcp-proxy/af23cdbd48d27297d8170b29dd803823db5278c1/install.sh -o install.sh
 ```
 
 Read it:
