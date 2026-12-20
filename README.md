@@ -1,6 +1,6 @@
 # mcp-proxy
 
-> Go binary that bridges MCP stdio to a shared daemon over WebSocket.
+> Go binary that bridges MCP stdio to a shared daemon over WebSocket or Streamable HTTP.
 
 [![License](https://img.shields.io/github/license/punt-labs/mcp-proxy)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/punt-labs/mcp-proxy/test.yml?label=CI)](https://github.com/punt-labs/mcp-proxy/actions/workflows/test.yml)
@@ -173,7 +173,7 @@ section even when the profile is missing. A declared version also enables
 strict validation under `--config` alone. Unknown fields and unsupported
 combinations fail before connecting. Keys are lowercase.
 
-The current version supports static WebSocket MCP endpoints and Claude
+WebSocket profiles support static MCP endpoints and Claude
 identity or `harness = "none"` to omit Claude context. Set `hooks` to
 `websocket` for `/hook`, `http` for POST, or `disabled`. Supply a
 bearer token through `MCP_PROXY_TOKEN`. `auth = "none"` requires a numeric
@@ -182,6 +182,43 @@ and bearer authentication. The optional `ca_cert` is an absolute path for
 `wss`. Omit credentials, queries and fragments from URLs. `request_timeout`
 is optional and `--request-timeout` overrides it. The file must belong to
 the current user and have mode `0600` or stricter.
+
+### Stateful Streamable HTTP
+
+Save `~/.punt-labs/mcp-proxy/hub.toml` with mode `0600`. Replace `8420`
+with the listener port. Start one `mcp-proxy --config hub --profile-version 1`
+process per stdio client.
+
+```toml
+[hub]
+version = 1
+discovery = "static"
+transport = "streamable-http"
+url = "http://127.0.0.1:8420/mcp"
+auth = "none"
+harness = "none"
+hooks = "disabled"
+```
+
+With `harness = "none"`, the URL may include one public routing key,
+for example `/mcp?session_key=alpha`. Use 1–256 ASCII letters, digits,
+or `._~-`. Other queries and fragments are rejected. To use Claude's
+declared identity instead, omit the query and select `harness = "claude"`.
+The header mappings below apply to every request in that session.
+
+Only numeric loopback addresses permit HTTP or `auth = "none"`. Remote
+servers require HTTPS, `auth = "bearer"` and `MCP_PROXY_TOKEN`. An absolute
+`ca_cert` path pins HTTPS trust to that PEM file. Redirects are refused.
+`--health` opens and deletes a temporary session without Claude identity.
+
+The server must return `Mcp-Session-Id` on initialization. The proxy accepts
+JSON and server-sent events (SSE), including unsolicited messages on GET.
+Each POST has a `request_timeout` deadline (default `30s`, overridable by
+`--request-timeout`). Messages are limited to 1 MiB and 64 simultaneous
+POSTs. A dropped GET reconnects with the same session. Events during a gap
+may be lost. POSTs are never replayed. On session loss, start a new proxy
+and initialize again. Check the outcome of interrupted operations before
+retrying. Shutdown sends a best-effort DELETE.
 
 ### Harness identity
 
