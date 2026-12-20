@@ -99,12 +99,12 @@ Environment:
   MCP_PROXY_PONG_TIMEOUT   Pong wait after each ping (default 2s)
 
 Examples:
-  mcp-proxy ws://localhost:8420/mcp
-  mcp-proxy --config quarry
-  mcp-proxy --health ws://localhost:8420/mcp
-  mcp-proxy --config quarry --health
-  mcp-proxy ws://localhost:8420 --hook PreToolUse < payload.json
-  mcp-proxy --config quarry --hook --async SessionEnd < payload.json
+  mcp-proxy ws://localhost:9000/mcp
+  mcp-proxy --config sample
+  mcp-proxy --health ws://localhost:9000/mcp
+  mcp-proxy --config sample --health
+  mcp-proxy ws://localhost:9000 --hook PreToolUse < payload.json
+  mcp-proxy --config sample --hook --async SessionEnd < payload.json
 
 Exit codes:
   0  Success
@@ -126,7 +126,7 @@ because every existing consumer (README.md:64 Claude Code plugin
 config, README.md:79 hook script pattern, DES-010 launchd
 integration) is pinned to the current argv shape. A subcommand
 migration would break each of them in the same release, requiring
-lock-step updates across quarry, biff, vox, lux, and every operator's
+lock-step updates across downstream daemons and every operator's
 launchd/systemd unit file. The saving — a slightly cleaner cobra
 tree — is not worth the coordination cost.
 
@@ -159,8 +159,8 @@ same parsed state under a single root command that declares
 | `mcp-proxy ws://x --hook PreToolUse`                      | `ws://x`    | ""         | false      | `PreToolUse` | false     |
 | `mcp-proxy --hook PreToolUse ws://x`                      | `ws://x`    | ""         | false      | `PreToolUse` | false     |
 | `mcp-proxy --health ws://x`                               | `ws://x`    | ""         | true       | ""           | false     |
-| `mcp-proxy --config quarry --health`                      | *(none)*    | `quarry`   | true       | ""           | false     |
-| `mcp-proxy --config quarry --hook --async SessionEnd`     | *(none)*    | `quarry`   | false      | `SessionEnd` | true      |
+| `mcp-proxy --config sample --health`                      | *(none)*    | `sample`   | true       | ""           | false     |
+| `mcp-proxy --config sample --hook --async SessionEnd`     | *(none)*    | `sample`   | false      | `SessionEnd` | true      |
 
 The order-independence in the current parser is emulated by hand
 (main.go:102-108's `hookIdx` search) precisely because the stdlib
@@ -170,15 +170,14 @@ away.
 
 ### URL resolution after parsing
 
-Resolution order stays exactly as main.go:172-181: positional URL,
-then config profile URL, then `config.DefaultURL`. The `RunE` on the
-root command runs this resolution once and dispatches to one of
-three functions that map 1:1 onto today's private helpers:
+Load the named file and section first whenever `--config` is present.
+Version 1 rejects positional URLs. For direct and unversioned calls,
+resolve the URL as follows (DES-029):
 
 ```text
 positional URL present  →  daemonURL = positional
 else if config.URL      →  daemonURL = config.URL
-else                    →  daemonURL = config.DefaultURL
+else                    →  reject missing endpoint
 ```
 
 `--health` and `--hook` without a positional URL are legal **only
@@ -567,8 +566,7 @@ trade against DES-014's static-build invariant.
 ### Rejected: alecthomas/kong
 
 Struct-tag-driven flag parser; well-designed. Rejected on
-consistency: every other Punt Labs Go CLI (ethos, biff-relay,
-lux daemon shell) uses cobra. Divergence has an ongoing cost
+consistency: other Punt Labs Go CLIs use cobra. Divergence has an ongoing cost
 (reviewers, contributors, cross-repo scaffolding) not paid back by
 kong's smaller binary footprint.
 
@@ -618,8 +616,8 @@ Unit tests (in `cmd/mcp-proxy/root_test.go`):
 
 - **Order independence.** Table with rows for each of the six
   argv variants in §2's table; assert on the parsed flag values.
-- **`--config`/URL/default precedence.** Positional URL wins over
-  config URL; config URL wins over `config.DefaultURL`.
+- **`--config`/URL precedence.** Positional URL wins over
+  an unversioned config URL. No default endpoint exists.
 - **Usage-error surface.** `--async` alone, `--version` with
   extra args, `--health` and `--hook` together, `--hook` with no
   URL and no `--config`, `--config` with empty string value.
@@ -640,10 +638,7 @@ E2E tests (in `internal/e2e`, build tag `e2e`):
 - **`mcp-proxy --nonsense` exits 2** and stderr mentions
   `unknown flag`.
 - **`mcp-proxy --config nope-does-not-exist --health`** exits 1
-  (config load succeeds silently on ENOENT — config.go:66-70 —
-  and dial fails against the default URL). This documents the
-  current behavior; if the operator wants missing profiles to be
-  fatal, that is a separate ADR.
+  before dialing, even if a positional URL is supplied.
 
 Estimated additional test volume: ~150 lines of unit tests and
 ~40 lines of e2e tests. `make test` runtime impact is
@@ -718,7 +713,6 @@ ratification.
 
 ### Downstream coordination
 
-None required. Every daemon (quarry, biff, vox, lux) and every
-hook script continues to invoke `mcp-proxy` with the same argv.
-This is deliberate: the mission is a CLI-framework refactor, not
-a UX change.
+The parser migration preserved the command line for daemons and hook
+scripts. DES-029 separately requires installers to supply a matching
+profile for every launcher that passes `--config`.

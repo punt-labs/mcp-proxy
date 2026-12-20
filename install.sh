@@ -149,6 +149,6 @@ fi
 
 printf '\n%b%b%s is ready!%b\n\n' "$GREEN" "$BOLD" "$BINARY" "$NC"
 printf 'Usage:\n'
-printf '  mcp-proxy ws://localhost:8420/mcp              # MCP bridge\n'
-printf '  mcp-proxy --health ws://localhost:8420/mcp     # Health check\n'
-printf '  mcp-proxy ws://localhost:8420 --hook PreToolUse # Hook relay\n\n'
+printf '  mcp-proxy ws://localhost:9000/mcp              # MCP bridge\n'
+printf '  mcp-proxy --health ws://localhost:9000/mcp     # Health check\n'
+printf '  mcp-proxy ws://localhost:9000 --hook PreToolUse # Hook relay\n\n'

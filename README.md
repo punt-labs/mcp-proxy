@@ -84,7 +84,7 @@ mcp-proxy --version
 Check that a running daemon accepts connections (replace the URL with your daemon's):
 
 ```bash
-mcp-proxy --health ws://localhost:8420/mcp
+mcp-proxy --health ws://localhost:9000/mcp
 ```
 
 </details>
@@ -97,7 +97,7 @@ Then, in your Claude Code MCP configuration, run `mcp-proxy` with the daemon's U
     "example": {
       "type": "stdio",
       "command": "mcp-proxy",
-      "args": ["ws://localhost:8420/mcp"]
+      "args": ["ws://localhost:9000/mcp"]
     }
   }
 }
@@ -168,10 +168,12 @@ mcp-proxy --config orchard --profile-version 1
 
 `--check-config` validates the file offline. It does not check credentials,
 read the CA certificate or contact the daemon. Run `--health` separately.
-Include `--profile-version 1` in launchers to require the file and matching
-section even when the profile is missing. A declared version also enables
-strict validation under `--config` alone. Unknown fields and unsupported
-combinations fail before connecting. Keys are lowercase.
+`--config NAME` requires `~/.punt-labs/mcp-proxy/NAME.toml` and a matching
+`[NAME]` section, even if you also pass a URL. Names never select defaults.
+Use `--profile-version 1` in launchers to reject unversioned profiles.
+A declared version also enables strict validation under `--config` alone.
+Unknown fields and unsupported combinations fail before connecting.
+Keys are lowercase. Versioned profiles reject positional URLs.
 
 The current version supports static WebSocket MCP endpoints and Claude
 identity or `harness = "none"` to omit Claude context. Set `hooks` to
@@ -232,7 +234,7 @@ hooks = "disabled"
 The host is always `127.0.0.1`. The proxy checks the port-bound daemon
 proof before binding. Health requires a valid proof and HTTP 200, without
 a ticket. Each reconnect reads both files again and obtains a fresh binding.
-There is no fallback port for a versioned profile.
+A missing port file stops discovery.
 
 ### HTTP hooks
 
@@ -267,7 +269,7 @@ This reads `~/.punt-labs/mcp-proxy/example.toml`:
 
 ```toml
 [example]
-url = "wss://daemon.example.com:8420/mcp"
+url = "wss://daemon.example.com:9000/mcp"
 ca_cert = "/path/to/ca.pem"
 request_timeout = "30s"
 
@@ -280,32 +282,14 @@ Authorization = "Bearer <token>"
 - `request_timeout` is how long a message waits for an unreachable daemon, as a Go duration string. It must be positive; the default is `30s`. `--request-timeout` on the command line takes precedence.
 - `[<profile>.headers]` lists extra HTTP headers sent when the connection opens. An `Authorization` header here overrides `MCP_PROXY_TOKEN`.
 
-The file must have `0600` permissions or stricter; the proxy exits with an error if it does not. If the file or the `[<profile>]` section is missing, the proxy uses `ws://localhost:8420/mcp`. A URL on the command line takes precedence over `url`; the headers and `ca_cert` still apply.
+The file must have `0600` permissions or stricter. Supply a URL in the
+profile or on the command line. A positional URL overrides `url` and still
+receives the configured headers and `ca_cert`. Use only trusted destinations.
+To connect directly without profile settings, omit `--config`:
 
-### Local Biff daemon
-
-`mcp-proxy --config biff` has a separate default when there is no
-`biff.toml` and no command-line URL. It reads `serve.port` (default `8424`)
-and `serve.token` from `~/.punt-labs/biff/run/` and connects to
-`ws://127.0.0.1:<port>/mcp`. Keep the directory private (`0700`) and
-its files at `0600`. An explicit URL or profile keeps the generic
-WebSocket behavior and receives no automatic Biff credentials.
-
-`mcp-proxy --config biff --hook SessionStart` sends the original JSON
-to `POST /hooks/SessionStart` on that daemon. It copies a successful
-response to stdout as plain text. `--async` waits for the HTTP status
-and discards the body. The run token stays local. Each connection or hook
-verifies the daemon through `/auth/challenge`, proves possession of the
-token to `/auth/bind`, and sends the returned single-use bearer, `X-Request-ID`,
-`X-Biff-Cwd`, and `X-Biff-Session`. Biff MCP requires a usable
-`CLAUDE_CODE_SESSION_ID` and ignores `CLAUDE_PID`, which can belong to an
-outer Claude process. Hooks alone send `X-Biff-Run` when `CLAUDE_PID` is
-usable. They fall back to the payload's `session_id` when the environment
-supplies no usable session.
-
-`mcp-proxy --config biff --health` works outside Claude. It verifies the
-daemon's proof and requires HTTP 200 from `GET /health` within a shared
-five-second deadline. It skips `/auth/bind` and `/mcp` and sends no identity.
+```sh
+mcp-proxy --health ws://127.0.0.1:9000/mcp
+```
 
 ### Diagnostics and Usage
 

@@ -17,12 +17,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Versioned profiles select Claude identity headers or `harness = "none"`.
 
 - `--check-config` validates a versioned TOML profile offline. Use
-  `--profile-version 1` to require an explicit profile before connecting.
-- `--config biff` discovers the local Biff daemon for authenticated MCP
-  connections and HTTP hooks when no profile file or URL is supplied.
-  Mutual authentication keeps the run token local, including on reconnect.
-  Health checks verify the daemon and query `/health` without a Claude session.
-  Biff MCP requires a session ID. Only hooks forward `CLAUDE_PID` as the run.
+  `--profile-version 1` to require the version 1 schema.
+
+### Changed
+
+- `--config NAME` requires an installed file and matching section. Missing
+  profiles no longer select a default URL or trigger local discovery.
+  Install the daemon's profile before upgrading its launcher. Explicit
+  unversioned profiles and direct WebSocket URLs remain supported.
 
 ## [0.6.0] - 2026-12-11
 
