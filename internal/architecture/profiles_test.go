@@ -17,7 +17,7 @@ import (
 func TestOpaqueProfiles(t *testing.T) {
 	root := os.DirFS("../..")
 	consumer := regexp.MustCompile(`(?i)biff|quarry|beadle|ethos|\b(vox|lux)\b|serve\.(token|port)|/auth/(challenge|bind)|\b842[04]\b`)
-	for _, dir := range []string{"cmd", "internal"} {
+	for _, dir := range []string{"cmd", "internal", "install", "install.sh"} {
 		err := fs.WalkDir(root, dir, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || path == "internal/architecture/profiles_test.go" {
 				return err
@@ -45,6 +45,17 @@ func checkDispatch(t *testing.T, path string, data []byte) {
 	require.NoError(t, err)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch expr := n.(type) {
+		case *ast.IndexExpr:
+			// The raw TOML table is the only lookup keyed by a profile name.
+			table, ok := expr.X.(*ast.Ident)
+			if profileName(expr.Index) && (!ok || table.Name != "raw") {
+				t.Errorf("%s: dispatch table keyed by profile name", set.Position(expr.Pos()))
+			}
+		case *ast.CallExpr:
+			fn, ok := expr.Fun.(*ast.SelectorExpr)
+			if ok && fn.Sel.Name == "EqualFold" && len(expr.Args) == 2 && (profileName(expr.Args[0]) || profileName(expr.Args[1])) {
+				t.Errorf("%s: case-insensitive comparison on profile name", set.Position(expr.Pos()))
+			}
 		case *ast.SwitchStmt:
 			if profileName(expr.Tag) {
 				t.Errorf("%s: switch on profile name", set.Position(expr.Pos()))
@@ -62,6 +73,9 @@ func checkDispatch(t *testing.T, path string, data []byte) {
 }
 
 func profileName(expr ast.Expr) bool {
+	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 {
+		return profileName(call.Args[0])
+	}
 	if selector, ok := expr.(*ast.SelectorExpr); ok {
 		expr = selector.Sel
 	}

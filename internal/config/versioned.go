@@ -51,8 +51,8 @@ func legacyShape(meta toml.MetaData) bool {
 	return true
 }
 
-func decodeVersioned(name string, raw map[string]toml.Primitive, meta toml.MetaData) (Profile, error) {
-	section, ok := raw[name]
+func decodeVersioned(profile string, raw map[string]toml.Primitive, meta toml.MetaData) (Profile, error) {
+	section, ok := raw[profile]
 	if !ok || len(raw) != 1 {
 		return Profile{}, &ProfileError{Problem: "exactly one matching profile is required"}
 	}
