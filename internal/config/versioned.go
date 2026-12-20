@@ -77,8 +77,10 @@ func (m manifest) resolve() (Profile, error) {
 		return Profile{}, &ProfileError{Problem: "unsupported profile version"}
 	case m.Discovery != "static" && m.Discovery != "run-directory":
 		return Profile{}, &ProfileError{Problem: "unsupported discovery strategy"}
-	case m.Transport != "websocket":
+	case m.Transport != "websocket" && m.Transport != "streamable-http":
 		return Profile{}, &ProfileError{Problem: "unsupported MCP transport"}
+	case m.Transport == "streamable-http" && (m.Discovery != "static" || m.Hooks != "disabled"):
+		return Profile{}, &ProfileError{Problem: "Streamable HTTP requires static discovery and disabled hooks"}
 	case m.Hooks != "websocket" && m.Hooks != "disabled" && m.Hooks != "http":
 		return Profile{}, &ProfileError{Problem: "unsupported hook transport"}
 	case m.Discovery == "static" && m.Auth != "bearer" && m.Auth != "none":
@@ -133,24 +135,34 @@ func (m manifest) validateEndpoint() error {
 	if m.RunDirectory != (RunDirectory{}) {
 		return &ProfileError{Problem: "static profile cannot supply local discovery settings"}
 	}
+	plain, secure := "ws", "wss"
+	if m.Transport == "streamable-http" {
+		plain, secure = "http", "https"
+	}
 	u, err := url.Parse(m.URL)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil || strings.ContainsAny(m.URL, "?#") || strings.HasSuffix(u.Host, ":") {
-		return &ProfileError{Problem: "invalid WebSocket URL"}
+	if err != nil || u.Hostname() == "" || (u.Scheme != plain && u.Scheme != secure) || u.User != nil || strings.ContainsAny(m.URL, "?#") || strings.HasSuffix(u.Host, ":") {
+		return &ProfileError{Problem: "invalid " + m.Transport + " URL"}
 	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.ParseUint(port, 10, 16)
 		if err != nil || n == 0 {
-			return &ProfileError{Problem: "invalid WebSocket port"}
+			return &ProfileError{Problem: "invalid endpoint port"}
 		}
 	}
 	ip, err := netip.ParseAddr(u.Hostname())
-	if (err != nil || !ip.IsLoopback()) && (u.Scheme != "wss" || m.Auth == "none") {
-		return &ProfileError{Problem: "remote endpoints require wss and authentication"}
+	if (err != nil || !ip.IsLoopback()) && (u.Scheme != secure || m.Auth == "none") {
+		return &ProfileError{Problem: "remote endpoints require " + secure + " and authentication"}
 	}
-	if m.CACert != "" && (u.Scheme != "wss" || !filepath.IsAbs(m.CACert)) {
-		return &ProfileError{Problem: "ca_cert requires wss and an absolute path"}
+	if m.CACert != "" && (u.Scheme != secure || !filepath.IsAbs(m.CACert)) {
+		return &ProfileError{Problem: "ca_cert requires " + secure + " and an absolute path"}
 	}
 	return nil
+}
+
+// StreamableHTTP identifies the disjoint schemes accepted only for this v1 transport.
+func (p Profile) StreamableHTTP() bool {
+	u, err := url.Parse(p.URL)
+	return p.Version == 1 && err == nil && (u.Scheme == "http" || u.Scheme == "https")
 }
 
 // ValidateInvocation keeps a versioned profile's credentials tied to its endpoint.
