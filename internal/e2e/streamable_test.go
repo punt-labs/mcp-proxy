@@ -62,6 +62,14 @@ type streamProcess struct {
 
 func startStream(t *testing.T, cmd *exec.Cmd) *streamProcess {
 	t.Helper()
+	p := beginStream(t, cmd)
+	require.Equal(t, negotiated, p.read(t))
+	p.send(t, initialized)
+	return p
+}
+
+func beginStream(t *testing.T, cmd *exec.Cmd) *streamProcess {
+	t.Helper()
 	in, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	out, err := cmd.StdoutPipe()
@@ -70,8 +78,6 @@ func startStream(t *testing.T, cmd *exec.Cmd) *streamProcess {
 	cmd.Stderr = &p.stderr
 	require.NoError(t, cmd.Start())
 	p.send(t, initialize)
-	require.Equal(t, negotiated, p.read(t))
-	p.send(t, initialized)
 	return p
 }
 

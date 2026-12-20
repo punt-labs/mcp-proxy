@@ -104,20 +104,40 @@ func (c *client) request(ctx context.Context, method string, data []byte) (*http
 	return resp, nil
 }
 
+func (c *client) acknowledge(ctx context.Context, data []byte) error {
+	resp, err := c.request(ctx, http.MethodPost, data)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("expected HTTP 202, got %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func (c *client) post(ctx context.Context, data []byte, m message, emit emitFunc) ([]byte, error) {
+	if m.ID == nil || m.Method == "" {
+		return nil, c.acknowledge(ctx, data)
+	}
 	resp, err := c.request(ctx, http.MethodPost, data)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if m.ID == nil || m.Method == "" {
-		if resp.StatusCode != http.StatusAccepted {
-			return nil, fmt.Errorf("expected HTTP 202, got %d", resp.StatusCode)
-		}
-		return nil, nil
-	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("MCP POST returned HTTP %d", resp.StatusCode)
+	}
+	// Initialization SSE may issue a ping before returning the negotiated
+	// version. Bind a validated session header for that exchange immediately.
+	if m.Method == "initialize" {
+		ids := resp.Header.Values(sessionHeader)
+		if len(ids) > 0 {
+			if len(ids) != 1 || len(ids[0]) > 4096 || !visible.MatchString(ids[0]) {
+				return nil, errors.New("invalid MCP session ID")
+			}
+			c.headers.Set(sessionHeader, ids[0])
+		}
 	}
 	reply, err := readReply(resp, m.ID, emit)
 	if err != nil || m.Method != "initialize" {
@@ -135,11 +155,9 @@ func (c *client) post(ctx context.Context, data []byte, m message, emit emitFunc
 	if init.Error != nil {
 		return reply, nil
 	}
-	ids := resp.Header.Values(sessionHeader)
-	if len(ids) != 1 || len(ids[0]) > 4096 || !visible.MatchString(ids[0]) || len(init.Result.Protocol) > 128 || !visible.MatchString(init.Result.Protocol) {
+	if c.headers.Get(sessionHeader) == "" || len(init.Result.Protocol) > 128 || !visible.MatchString(init.Result.Protocol) {
 		return nil, errors.New("missing or invalid MCP session or protocol version")
 	}
-	c.headers.Set(sessionHeader, ids[0])
 	c.headers.Set(versionHeader, init.Result.Protocol)
 	return reply, nil
 }

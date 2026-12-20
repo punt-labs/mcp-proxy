@@ -11,6 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestWriteLinePreservesWhitespace(t *testing.T) {
+	var out bytes.Buffer
+	const data = "  {\r\n\t\"jsonrpc\":  \"2.0\",\r \"id\":1,\n  \"result\":\"a\\r\\nb\" }  \n"
+	require.NoError(t, writeLine(&out, []byte(data)))
+	assert.Equal(t, "  {\t\"jsonrpc\":  \"2.0\", \"id\":1,  \"result\":\"a\\r\\nb\" }  \n", out.String())
+}
+
 func TestPostStream(t *testing.T) {
 	const progress = `{"jsonrpc":"2.0", "method":"notifications/progress"}`
 	const request = `{"jsonrpc":"2.0","method":"ping","id":7}`

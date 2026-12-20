@@ -131,13 +131,16 @@ func readEvents(r io.Reader, id json.RawMessage, emit emitFunc) ([]byte, error) 
 }
 
 func writeLine(w io.Writer, data []byte) error {
-	// JSON and SSE allow embedded line breaks; stdio reserves them for framing.
+	// parse has validated the JSON. Only raw CR/LF delimiters conflict with
+	// stdio framing; preserve all other bytes, including escaped newlines.
 	if bytes.ContainsAny(data, "\r\n") {
-		var b bytes.Buffer
-		if err := json.Compact(&b, data); err != nil {
-			return errFrame
+		line := make([]byte, 0, len(data)+1)
+		for _, b := range data {
+			if b != '\r' && b != '\n' {
+				line = append(line, b)
+			}
 		}
-		data = b.Bytes()
+		data = line
 	}
 	if _, err := w.Write(append(data, '\n')); err != nil {
 		return fmt.Errorf("writing stdout: %w", err)
