@@ -47,7 +47,7 @@ func Post(ctx context.Context, p config.Profile, event string, async bool, metad
 	if err != nil {
 		return err
 	}
-	return postBytes(ctx, endpoint, p.CACert, headers, body, stdout, async, false)
+	return postBytes(ctx, endpoint, p.CACert, headers, body, stdout, async)
 }
 
 func prepareHTTP(ctx context.Context, p config.Profile, path string, metadata map[string]string) (string, map[string]string, error) {
@@ -83,7 +83,7 @@ func prepareHTTP(ctx context.Context, p config.Profile, path string, metadata ma
 	return u.String(), headers, nil
 }
 
-func postBytes(ctx context.Context, endpoint, ca string, headers map[string]string, body []byte, stdout io.Writer, async, legacy bool) error {
+func postBytes(ctx context.Context, endpoint, ca string, headers map[string]string, body []byte, stdout io.Writer, async bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("building hook request: %w", err)
@@ -110,7 +110,7 @@ func postBytes(ctx context.Context, endpoint, ca string, headers map[string]stri
 	if async {
 		want = http.StatusAccepted
 	}
-	if resp.StatusCode != want && (!legacy || resp.StatusCode < 200 || resp.StatusCode >= 300) {
+	if resp.StatusCode != want {
 		return &StatusError{Code: resp.StatusCode}
 	}
 	if !async {

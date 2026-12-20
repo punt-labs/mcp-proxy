@@ -1120,6 +1120,8 @@ itself, so the proxy has no reason to infer it.
 
 ## DES-023: Automatic local Biff connections
 
+**Superseded by DES-029.**
+
 Only `--config biff` without a profile file or positional URL selects the
 local daemon. Read its private run directory and construct a numeric loopback
 address. Never merge these credentials with configured destinations or follow
@@ -1167,8 +1169,7 @@ An installer can check syntax and capabilities without a live daemon or token.
 The initial combination is static WebSocket MCP, Claude identity, optional
 WebSocket hooks and explicit authentication. Reject unsupported schemes
 instead of substituting a weaker one. Keep unversioned consumers working
-during migration. The automatic local connection in DES-023 remains a
-transition until its consumer installs an equivalent profile.
+during migration. DES-029 ends the temporary exception in DES-023.
 
 ## DES-025: Bind Claude identity independently of transport
 
@@ -1217,6 +1218,28 @@ for its request ID and never replay it. Reopen a dropped notification GET
 with bounded backoff; HTTP 405 disables that stream. A 404 or changed session
 ID fails outstanding requests and ends the bridge. Only a fresh client can
 negotiate a replacement session. Cancel workers before a bounded DELETE.
+
+## DES-029: Profile names identify files and sections only
+
+**Decision.** Supersede DES-023. The daemon installer supplies its profile
+before the launcher switches to `--config NAME --profile-version 1`.
+Only validated fields select discovery, proof routes, identity headers,
+transport and hooks. A missing run-directory port file is an error.
+
+**Rationale.** A missing profile may mean an interrupted install or a typo.
+Guessing a local listener could send traffic to the wrong process. Accepting
+an override after a failed load could silently omit authentication or TLS
+settings. Both cases must fail before dialing.
+
+**Compatibility.** Require the named file and section for every `--config`.
+Unversioned profiles accept a positional URL and retain headers, CA and
+request timeout. Without an override they require an explicit URL.
+Version 1 rejects URL overrides. Direct URL callers omit `--config`.
+
+**Verification.** The ordinary Go test suite scans source and fixtures for
+known consumer names and defaults, and checks for comparisons and switches
+on profile names. Binary tests exercise synthetic profiles, including fresh
+proofs on reconnect. Each consumer tests its installer and daemon together.
 
 ## Prior Art
 

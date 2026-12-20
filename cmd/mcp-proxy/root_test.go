@@ -61,8 +61,8 @@ func TestRewriteHookAsync(t *testing.T) {
 		},
 		{
 			"config hook async event",
-			[]string{"--config", "quarry", "--hook", "--async", "SessionEnd"},
-			[]string{"--config", "quarry", "--async", "--hook", "SessionEnd"},
+			[]string{"--config", "sample", "--hook", "--async", "SessionEnd"},
+			[]string{"--config", "sample", "--async", "--hook", "SessionEnd"},
 		},
 		{
 			"url then hook async event",
@@ -122,13 +122,13 @@ func TestRootCmd_ParseOrderIndependence(t *testing.T) {
 		},
 		{
 			"config then health",
-			[]string{"--config", "quarry", "--health"},
-			want{profile: "quarry", health: true, args: nil},
+			[]string{"--config", "sample", "--health"},
+			want{profile: "sample", health: true, args: nil},
 		},
 		{
 			"config hook async event",
-			[]string{"--config", "quarry", "--hook", "--async", "SessionEnd"},
-			want{profile: "quarry", hook: "SessionEnd", async: true, args: nil},
+			[]string{"--config", "sample", "--hook", "--async", "SessionEnd"},
+			want{profile: "sample", hook: "SessionEnd", async: true, args: nil},
 		},
 		{
 			"url hook async event",
@@ -166,7 +166,7 @@ func TestDispatch_UsageErrors(t *testing.T) {
 		{"hook no url no config", flags{hookEvent: "e"}, nil, false, false},
 		{"no url no config", flags{}, nil, false, false},
 		{"version with url", flags{showVersion: true}, []string{"ws://x"}, false, false},
-		{"version with config", flags{showVersion: true, profile: "quarry"}, nil, false, false},
+		{"version with config", flags{showVersion: true, profile: "sample"}, nil, false, false},
 		{"version with health", flags{showVersion: true, health: true}, nil, false, false},
 		{"version with zero request timeout", flags{showVersion: true, requestTimeoutSet: true}, nil, false, false},
 		{"version with request timeout", flags{showVersion: true, requestTimeoutSet: true, requestTimeout: time.Second}, nil, false, false},
@@ -176,8 +176,7 @@ func TestDispatch_UsageErrors(t *testing.T) {
 		{"empty hook with async", flags{hookAsync: true}, []string{"ws://x"}, false, true},
 		// pflag's StringVar happily binds a flag-shaped token as the
 		// value; without the flag-shape guard, `--config --help` reaches
-		// config.Load, silently falls back on ENOENT, and enters the
-		// reconnect loop against DefaultURL.
+		// config.Load instead of reporting a usage error.
 		{"config swallows help", flags{profile: "--help"}, nil, true, false},
 		{"config swallows health", flags{profile: "--health"}, nil, true, false},
 		{"hook swallows help", flags{hookEvent: "--help"}, []string{"ws://x"}, false, true},
@@ -263,8 +262,8 @@ func TestRootCmd_UnknownFlag(t *testing.T) {
 	assert.True(t, isUsageError(err), "unknown flag must classify as usage error: %v", err)
 }
 
-// TestResolveURL exercises the three-tier precedence in isolation:
-// positional > config.URL > config.DefaultURL.
+// TestResolveURL exercises the explicit precedence in isolation:
+// positional > config.URL.
 func TestResolveURL(t *testing.T) {
 	tests := []struct {
 		name string
@@ -291,10 +290,10 @@ func TestResolveURL(t *testing.T) {
 			"ws://cli",
 		},
 		{
-			"default when neither set",
+			"no default when neither set",
 			nil,
 			config.Profile{},
-			config.DefaultURL,
+			"",
 		},
 	}
 	for _, tc := range tests {

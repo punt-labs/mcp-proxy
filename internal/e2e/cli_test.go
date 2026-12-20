@@ -6,7 +6,9 @@
 package e2e_test
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -139,11 +141,7 @@ func TestCLI_E2E_EmptyHook(t *testing.T) {
 
 // TestCLI_E2E_FlagShapedValues is the regression guard for pflag's
 // StringVar swallowing the following argv token — even when that token
-// starts with '-'. Without the flag-shape guards in dispatch,
-// `mcp-proxy --config --help` binds profile="--help", config.Load
-// silently falls back on ENOENT, and the caller lands in the reconnect
-// loop against DefaultURL — the same silent-bridge UX hang the cobra
-// migration was meant to eliminate.
+// starts with '-'. Treat it as a usage error before loading the profile.
 func TestCLI_E2E_FlagShapedValues(t *testing.T) {
 	bin := binaryPath(t)
 	tests := []struct {
@@ -172,23 +170,49 @@ func TestCLI_E2E_FlagShapedValues(t *testing.T) {
 	}
 }
 
-// TestCLI_E2E_MissingConfigProfile documents the current behavior of
-// `mcp-proxy --config <does-not-exist> --health`: config.Load silently
-// falls back on ENOENT (config.go:66-70), URL resolves to DefaultURL,
-// and the health dial fails against the unreachable default. Exit 1.
-// If the operator wants missing profiles to be fatal, that is a
-// separate ADR — this test pins today's shape.
-func TestCLI_E2E_MissingConfigProfile(t *testing.T) {
+func TestCLI_E2E_NamedProfile(t *testing.T) {
 	bin := binaryPath(t)
-	cmd := runtimeCommand(t, t.Context(), bin, "--config", "nope-does-not-exist", "--health")
-	var stdout, stderr testutil.SafeBuffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	require.Error(t, err)
-	exitErr, ok := err.(*exec.ExitError)
-	require.True(t, ok, "expected ExitError, got %T", err)
-	assert.Equal(t, 1, exitErr.ExitCode(), "stderr: %s", stderr.String())
-	assert.Contains(t, stderr.String(), "health check failed")
+	for _, tc := range []struct {
+		name, body, want string
+		positional       bool
+	}{
+		{"missing", "", "profile is required", false},
+		{"missing with URL", "", "profile is required", true},
+		{"wrong section", "[other]", "missing profile section", true},
+		{"missing endpoint", "[sample]", "daemon URL required", false},
+		{"legacy override", `[sample]
+url="ws://invalid.invalid/mcp"`, "", true},
+		{"legacy headers only", `[sample.headers]
+X-Sample="present"`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testutil.NewMockDaemon()
+			defer d.Close()
+			home := t.TempDir()
+			if tc.body != "" {
+				dir := filepath.Join(home, ".punt-labs", "mcp-proxy")
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "sample.toml"), []byte(tc.body), 0o600))
+			}
+			args := []string{"--config", "sample", "--health"}
+			if tc.positional {
+				args = append(args, d.URL())
+			}
+			cmd := runtimeCommand(t, t.Context(), bin, args...)
+			cmd.Env = append(runtimeEnv(home), "MCP_PROXY_TOKEN=")
+			out, err := cmd.CombinedOutput()
+			if tc.want != "" {
+				require.Error(t, err, string(out))
+				assert.Equal(t, 1, cmd.ProcessState.ExitCode())
+				assert.Contains(t, string(out), tc.want)
+				assert.Zero(t, d.ConnCount())
+				return
+			}
+			require.NoError(t, err, string(out))
+			assert.Empty(t, d.AuthHeader())
+			if strings.Contains(tc.body, "X-Sample") {
+				assert.Equal(t, "present", d.Header("X-Sample"))
+			}
+		})
+	}
 }

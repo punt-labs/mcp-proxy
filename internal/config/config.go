@@ -19,9 +19,6 @@ import (
 // Dotted names and path separators are not allowed.
 var validProfile = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// DefaultURL is the fallback daemon URL when no config or URL is provided.
-const DefaultURL = "ws://localhost:8420/mcp"
-
 // Profile holds the resolved configuration for a named profile.
 type Profile struct {
 	HookPath     string
@@ -32,9 +29,7 @@ type Profile struct {
 	Version int
 	Auth    string
 	Hooks   string
-	// LocalBiff selects daemon discovery only in the absence of biff.toml.
-	LocalBiff bool
-	// URL is the WebSocket target for the daemon. Empty means use DefaultURL.
+	// URL is an explicit endpoint or a path for local discovery.
 	URL string
 	// Headers are additional HTTP headers to send on the WebSocket upgrade.
 	Headers map[string]string
@@ -91,17 +86,14 @@ func (e *InsecurePermissionsError) Error() string {
 
 // Load reads the profile from ~/.punt-labs/mcp-proxy/<profile>.toml.
 //
-// If the file does not exist, or contains no [<profile>] section, the returned
-// Profile has an empty URL (caller should fall back to DefaultURL).
-//
+// Both the file and the matching section are required.
 // If the file exists but has permissions wider than 0600, an
 // InsecurePermissionsError is returned.
 func Load(profile string) (Profile, error) {
 	return load(profile, false)
 }
 
-// LoadVersioned requires a file and a versioned section. It never selects
-// implicit discovery or a default endpoint, even for a known legacy name.
+// LoadVersioned rejects unversioned sections.
 func LoadVersioned(profile string) (Profile, error) {
 	return load(profile, true)
 }
@@ -123,10 +115,7 @@ func load(profile string, required bool) (Profile, error) {
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			if required {
-				return Profile{}, &ProfileError{Problem: "profile is required"}
-			}
-			return Profile{LocalBiff: profile == "biff"}, nil
+			return Profile{}, &ProfileError{Problem: "profile is required"}
 		}
 		return Profile{}, fmt.Errorf("open %s: %w", path, err)
 	}
@@ -160,8 +149,7 @@ func load(profile string, required bool) (Profile, error) {
 
 	prim, ok := raw[profile]
 	if !ok {
-		// Section absent — silent fallback.
-		return Profile{}, nil
+		return Profile{}, &ProfileError{Problem: "missing profile section"}
 	}
 
 	// Decode the section directly into Profile.
