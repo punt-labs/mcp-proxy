@@ -46,7 +46,11 @@ Download the binary. This example is for macOS on Apple silicon; replace `darwin
   curl -fsSL "$base/$asset" -o "$asset"
   curl -fsSL "$base/checksums.txt" -o checksums.txt
   awk -v name="$asset" '$2 == name {print $1 "  " name; n++} END {exit n != 1}' checksums.txt > selected
-  shasum -a 256 -c selected
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c selected
+  else
+    shasum -a 256 -c selected
+  fi
   install -m 0755 "$asset" "$HOME/.local/bin/mcp-proxy"
 )
 ```
