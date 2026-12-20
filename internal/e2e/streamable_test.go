@@ -194,6 +194,85 @@ func TestStreamableSessions(t *testing.T) {
 	}
 }
 
+func TestStreamableSaturatedControls(t *testing.T) {
+	bin := binaryPath(t)
+	for _, tc := range []struct {
+		name, control string
+	}{
+		{"cancel", `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`},
+		{"reply", `{"jsonrpc":"2.0","id":1,"result":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var started atomic.Int32
+			full := make(chan struct{})
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, _ := io.ReadAll(r.Body)
+				switch {
+				case string(data) == initialize:
+					w.Header().Set("Mcp-Session-Id", "busy")
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, negotiated)
+				case string(data) == initialized:
+					w.WriteHeader(202)
+				case r.Method == "GET":
+					w.Header().Set("Content-Type", "text/event-stream")
+					select {
+					case <-full:
+						fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}\n\n")
+						w.(http.Flusher).Flush()
+						<-r.Context().Done()
+					case <-r.Context().Done():
+					}
+				case r.Method == "DELETE":
+					w.WriteHeader(204)
+				case string(data) == tc.control:
+					assert.Equal(t, "busy", r.Header.Get("Mcp-Session-Id"))
+					close(release)
+					w.WriteHeader(202)
+				default:
+					var msg struct{ ID int }
+					assert.NoError(t, json.Unmarshal(data, &msg))
+					if started.Add(1) == 64 {
+						close(full)
+					}
+					select {
+					case <-release:
+						w.Header().Set("Content-Type", "application/json")
+						fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`, msg.ID)
+					case <-r.Context().Done():
+					}
+				}
+			}))
+			t.Cleanup(server.Close)
+			p := startStream(t, streamCommand(t, bin, fmt.Sprintf(streamProfile, server.URL+"/mcp"), ""))
+			for id := 1; id <= 64; id++ {
+				p.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","method":"tools/call","id":%d}`, id))
+			}
+			require.JSONEq(t, `{"jsonrpc":"2.0","method":"ping","id":1}`, p.read(t))
+			p.send(t, `{"jsonrpc":"2.0","method":"ping","id":65}`)
+			require.Contains(t, p.read(t), `"error"`)
+			p.send(t, tc.control)
+			// The hub releases blocked calls only after receiving the control.
+			require.Contains(t, p.read(t), `"result"`)
+			p.send(t, `{"jsonrpc":"2.0","method":"ping","id":66}`)
+			for {
+				var reply struct {
+					ID     int
+					Result json.RawMessage
+				}
+				require.NoError(t, json.Unmarshal([]byte(p.read(t)), &reply))
+				require.NotEmpty(t, reply.Result)
+				if reply.ID == 66 {
+					break
+				}
+			}
+			require.NoError(t, p.in.Close())
+			require.NoError(t, p.cmd.Wait())
+		})
+	}
+}
+
 func TestStreamablePolicy(t *testing.T) {
 	bin := binaryPath(t)
 	t.Run("private diagnostics", func(t *testing.T) {

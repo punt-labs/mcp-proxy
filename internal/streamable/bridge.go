@@ -143,12 +143,19 @@ func (c *client) serve(parent context.Context, lines <-chan frame, emit emitFunc
 		}
 	})
 	calls := make(map[string]*pending)
-	active := 0
+	const maxCalls, maxControls = 64, 8
+	controls := 0
 	for {
+		// Replies and notifications can unblock outstanding calls. Reserve
+		// separate capacity and pause stdin while those slots are full.
+		input := lines
+		if controls >= maxControls {
+			input = nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case line, ok := <-lines:
+		case line, ok := <-input:
 			if !ok {
 				return nil
 			}
@@ -180,10 +187,7 @@ func (c *client) serve(parent context.Context, lines <-chan frame, emit emitFunc
 					}
 				}
 			}
-			if active >= 64 {
-				if id == nil {
-					return errors.New("too many concurrent MCP messages")
-				}
+			if id != nil && len(calls) >= maxCalls {
 				if err := emit(failure(id)); err != nil {
 					return err
 				}
@@ -193,8 +197,9 @@ func (c *client) serve(parent context.Context, lines <-chan frame, emit emitFunc
 			call := &pending{id: id, stop: stop}
 			if id != nil {
 				calls[key(id)] = call
+			} else {
+				controls++
 			}
-			active++
 			workers.Go(func() {
 				defer stop()
 				data, err := c.post(child, line.data, m, stream)
@@ -202,8 +207,11 @@ func (c *client) serve(parent context.Context, lines <-chan frame, emit emitFunc
 			})
 		case event := <-events:
 			if event.pending != nil {
-				active--
-				delete(calls, key(event.id))
+				if event.id != nil {
+					delete(calls, key(event.id))
+				} else {
+					controls--
+				}
 				if event.canceled && !errors.Is(event.err, errLost) {
 					continue
 				}
