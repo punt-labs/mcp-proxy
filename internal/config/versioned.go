@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -128,6 +129,10 @@ func (m manifest) validateHooks() error {
 	return nil
 }
 
+// The configured routing key is public and must have a single source. Do
+// not permit arbitrary URL credentials or ambiguous percent-encoded aliases.
+var staticRoute = regexp.MustCompile(`^session_key=[A-Za-z0-9._~-]{1,256}$`)
+
 func (m manifest) validateEndpoint() error {
 	if m.Discovery == "run-directory" {
 		return m.validateLocal()
@@ -140,8 +145,11 @@ func (m manifest) validateEndpoint() error {
 		plain, secure = "http", "https"
 	}
 	u, err := url.Parse(m.URL)
-	if err != nil || u.Hostname() == "" || (u.Scheme != plain && u.Scheme != secure) || u.User != nil || strings.ContainsAny(m.URL, "?#") || strings.HasSuffix(u.Host, ":") {
+	if err != nil || u.Hostname() == "" || (u.Scheme != plain && u.Scheme != secure) || u.User != nil || strings.Contains(m.URL, "#") || strings.HasSuffix(u.Host, ":") {
 		return &ProfileError{Problem: "invalid " + m.Transport + " URL"}
+	}
+	if strings.Contains(m.URL, "?") && (m.Transport != "streamable-http" || m.Harness != "none" || !staticRoute.MatchString(u.RawQuery)) {
+		return &ProfileError{Problem: "invalid or conflicting endpoint query"}
 	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.ParseUint(port, 10, 16)
