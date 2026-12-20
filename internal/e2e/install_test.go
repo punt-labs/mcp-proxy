@@ -20,20 +20,25 @@ func TestNativeInstall(t *testing.T) {
 	line := fmt.Sprintf("%x  %s", sha256.Sum256(binary), asset)
 	for _, script := range []string{"install", "install.sh"} {
 		for _, tc := range []struct {
-			name, manifest string
-			valid          bool
+			name, manifest, diagnostic string
+			payload                    []byte
 		}{
-			{"valid", line, true},
-			{"suffix", line + ".bak", false},
-			{"duplicate", line + "\n" + line, false},
-			{"mismatch", fmt.Sprintf("%064d  %s", 0, asset), false},
+			{"valid", line, "", binary},
+			{"suffix", line + ".bak", "checksum", binary},
+			{"duplicate", line + "\n" + line, "checksum", binary},
+			{"mismatch", fmt.Sprintf("%064d  %s", 0, asset), "checksum", binary},
+			{"wrong-version", "", "Unexpected binary version", []byte("#!/bin/sh\necho 'mcp-proxy 0.6.0'\n")},
+			{"cannot-run", "", "Cannot run downloaded binary", []byte("#!/bin/sh\nexit 1\n")},
 		} {
 			t.Run(script+"/"+tc.name, func(t *testing.T) {
 				home := t.TempDir()
 				write := func(name, data string) {
 					require.NoError(t, os.WriteFile(filepath.Join(home, name), []byte(data), 0o755))
 				}
-				write(asset, string(binary))
+				write(asset, string(tc.payload))
+				if tc.manifest == "" {
+					tc.manifest = fmt.Sprintf("%x  %s", sha256.Sum256(tc.payload), asset)
+				}
 				write("checksums.txt", tc.manifest+"\n")
 				write("curl", `#!/bin/sh
 base=https://github.com/punt-labs/mcp-proxy/releases/download/v0.7.0
@@ -50,12 +55,12 @@ esac
 				out, err := cmd.CombinedOutput()
 				installed, readErr := os.ReadFile(bin)
 				require.NoError(t, readErr)
-				if tc.valid {
+				if tc.diagnostic == "" {
 					require.NoError(t, err, "%s", out)
 					require.Equal(t, binary, installed)
 				} else {
 					require.Error(t, err)
-					require.Contains(t, string(out), "checksum")
+					require.Contains(t, string(out), tc.diagnostic)
 					require.Equal(t, "previous", string(installed))
 				}
 			})

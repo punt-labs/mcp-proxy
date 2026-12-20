@@ -15,7 +15,7 @@ Each release also carries a `checksums.txt` with SHA-256 sums. `make dist` cross
 
 ## Install channels
 
-### `curl | sh` (recommended)
+### Download and run the pinned installer
 
 The canonical install command lives in the [README's Quick Start](../README.md#quick-start) and is pinned to the commit that last changed `install.sh`; the release process updates the pin. Do not copy an install command from this doc into other repositories — always refer downstream users at the README so they pick up the current pin.
 

@@ -13,7 +13,13 @@
 ## Quick Start
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/punt-labs/mcp-proxy/af23cdbd48d27297d8170b29dd803823db5278c1/install.sh | sh
+(
+  set -eu
+  script=$(mktemp)
+  trap 'rm -f "$script"' EXIT
+  curl -fsSL https://raw.githubusercontent.com/punt-labs/mcp-proxy/af23cdbd48d27297d8170b29dd803823db5278c1/install.sh -o "$script"
+  sh "$script"
+)
 ```
 
 Both `install.sh` and `install` use `curl` and `sha256sum` or `shasum`.
