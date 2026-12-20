@@ -211,12 +211,22 @@ servers require HTTPS, `auth = "bearer"` and `MCP_PROXY_TOKEN`. An absolute
 `ca_cert` path pins HTTPS trust to that PEM file. Redirects are refused.
 `--health` opens and deletes a temporary session without Claude identity.
 
-The server must return `Mcp-Session-Id` on initialization. The proxy accepts
-JSON and server-sent events (SSE), including unsolicited messages on GET.
+The server must return `Mcp-Session-Id` on successful initialization. The
+proxy forwards server pings during negotiation. If initialization fails,
+the proxy forwards the JSON-RPC error and exits with a nonzero status.
+The proxy accepts JSON and server-sent events (SSE), including unsolicited
+messages on GET. For stdio, it removes only raw carriage returns and line
+feeds from validated JSON and adds one newline after each message. Spaces,
+tabs and escaped characters remain unchanged.
+
 Each POST has a `request_timeout` deadline (default `30s`, overridable by
-`--request-timeout`). Messages are limited to 1 MiB and 64 simultaneous
-POSTs. A dropped GET reconnects with the same session. Events during a gap
-may be lost. POSTs are never replayed. On session loss, start a new proxy
+`--request-timeout`). Messages are limited to 1 MiB. Alongside 64 concurrent
+calls, the proxy allows eight ordinary notification POSTs and queues 64 more.
+Cancellations and responses to server requests each have four dedicated
+POST slots and eight queue entries. If a message cannot enter its queue,
+the proxy pauses stdin until space opens. A dropped GET reconnects with the
+same session. Events during a gap may be lost. POSTs are never replayed.
+On session loss, start a new proxy
 and initialize again. Check the outcome of interrupted operations before
 retrying. Shutdown sends a best-effort DELETE.
 

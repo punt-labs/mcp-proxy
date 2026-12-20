@@ -1196,15 +1196,21 @@ own authentication, and neither path can switch strategies on a failure.
 
 The harness owns MCP negotiation. Forward its initialize request and return
 the server's result. Bind the session ID from the response header and the
-protocol version from the result to this process. A public `session_key`
-may route a static profile when the harness supplies no identity. It never
+protocol version from the result to this process. A server ping on the
+initialization stream can precede that result. Forward the ping and POST
+the matching client response with the available session ID under the same
+deadline. Send the version header only after successful negotiation.
+A public `session_key` may route a static profile when the harness supplies
+no identity. It never
 replaces the negotiated session ID. Keep endpoint values out of errors.
 
 Wait for the server to accept `notifications/initialized` before starting
 GET and independent POSTs. A single loop owns stdout and tracks outstanding
-request IDs. This lets a cancellation or a response to a server request
-reach the server during a blocked call. Preserve single-line JSON bytes and
-compact multiline messages to keep one stdio record per message.
+request IDs. Ordinary notifications, cancellations and replies to server
+requests have independent bounded queues and workers. Blocked notifications
+can then accumulate without occupying the workers that can unblock a call.
+Only raw CR and LF conflict with stdio framing. Remove these bytes after
+JSON validation, preserve all other bytes and append a single LF.
 
 A disconnected POST may already have changed server state. Report an error
 for its request ID and never replay it. Reopen a dropped notification GET
