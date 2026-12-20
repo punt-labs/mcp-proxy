@@ -1,4 +1,6 @@
-package architecture_test
+//go:build e2e
+
+package e2e_test
 
 import (
 	"go/ast"
@@ -20,7 +22,7 @@ func TestOpaqueProfiles(t *testing.T) {
 	consumer := regexp.MustCompile(`(?i)biff|quarry|beadle|ethos|\b(vox|lux)\b|serve\.(token|port)|/auth/(challenge|bind)|\b842[04]\b`)
 	for _, dir := range []string{"cmd", "internal", "install", "install.sh"} {
 		err := fs.WalkDir(root, dir, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() || path == "internal/architecture/profiles_test.go" {
+			if err != nil || entry.IsDir() || path == "internal/e2e/profiles_test.go" {
 				return err
 			}
 			data, err := fs.ReadFile(root, path)
@@ -44,7 +46,59 @@ func checkDispatch(t *testing.T, path string, data []byte) {
 	set := token.NewFileSet()
 	file, err := parser.ParseFile(set, path, data, 0)
 	require.NoError(t, err)
-	ast.Inspect(file, func(n ast.Node) bool {
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+			checkFunction(t, set, fn, profileInputs(file.Name.Name, fn))
+		}
+	}
+}
+
+// Seed the profile name by its argument position in the configuration loader,
+// then follow local aliases. Keep each function's names independent.
+func profileInputs(pkg string, fn *ast.FuncDecl) map[string]bool {
+	names := map[string]bool{"profile": true, "profileName": true}
+	if pkg == "config" && fn.Recv == nil {
+		switch fn.Name.Name {
+		case "Load", "LoadVersioned", "load", "decodeVersioned":
+			names[fn.Type.Params.List[0].Names[0].Name] = true
+		}
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch a := n.(type) {
+		case *ast.AssignStmt:
+			if len(a.Lhs) == len(a.Rhs) {
+				for i, rhs := range a.Rhs {
+					if id, ok := a.Lhs[i].(*ast.Ident); ok && id.Name != "_" && isProfile(rhs, names) {
+						names[id.Name] = true
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, rhs := range a.Values {
+				if i < len(a.Names) && isProfile(rhs, names) {
+					names[a.Names[i].Name] = true
+				}
+			}
+		}
+		return true
+	})
+	return names
+}
+
+func TestProfileAliases(t *testing.T) {
+	const src = `package config; func Load(section string) { name := section; var alias = name; if alias == "orchard" {} }`
+	file, err := parser.ParseFile(token.NewFileSet(), "sample.go", src, 0)
+	require.NoError(t, err)
+	fn, ok := file.Decls[0].(*ast.FuncDecl)
+	require.True(t, ok)
+	names := profileInputs(file.Name.Name, fn)
+	assert.True(t, names["alias"])
+	assert.False(t, names["unrelated"])
+}
+
+func checkFunction(t *testing.T, set *token.FileSet, fn *ast.FuncDecl, names map[string]bool) {
+	profileName := func(expr ast.Expr) bool { return isProfile(expr, names) }
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch expr := n.(type) {
 		case *ast.IndexExpr:
 			// The raw TOML table is the only lookup keyed by a profile name.
@@ -73,15 +127,15 @@ func checkDispatch(t *testing.T, path string, data []byte) {
 	})
 }
 
-func profileName(expr ast.Expr) bool {
+func isProfile(expr ast.Expr, names map[string]bool) bool {
 	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 {
-		return profileName(call.Args[0])
+		return isProfile(call.Args[0], names)
 	}
 	if selector, ok := expr.(*ast.SelectorExpr); ok {
 		expr = selector.Sel
 	}
 	id, ok := expr.(*ast.Ident)
-	return ok && (id.Name == "profile" || id.Name == "profileName")
+	return ok && names[id.Name]
 }
 
 func emptyString(expr ast.Expr) bool {
