@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,7 +28,7 @@ func TestOpaqueProfiles(t *testing.T) {
 				return err
 			}
 			if consumer.MatchString(path) || consumer.Match(data) {
-				t.Errorf("%s: consumer-specific name or default", path)
+				assert.Failf(t, "consumer-specific name or default", "%s", path)
 			}
 			if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
 				checkDispatch(t, path, data)
@@ -49,23 +50,23 @@ func checkDispatch(t *testing.T, path string, data []byte) {
 			// The raw TOML table is the only lookup keyed by a profile name.
 			table, ok := expr.X.(*ast.Ident)
 			if profileName(expr.Index) && (!ok || table.Name != "raw") {
-				t.Errorf("%s: dispatch table keyed by profile name", set.Position(expr.Pos()))
+				assert.Failf(t, "dispatch table keyed by profile name", "%s", set.Position(expr.Pos()))
 			}
 		case *ast.CallExpr:
 			fn, ok := expr.Fun.(*ast.SelectorExpr)
 			if ok && fn.Sel.Name == "EqualFold" && len(expr.Args) == 2 && (profileName(expr.Args[0]) || profileName(expr.Args[1])) {
-				t.Errorf("%s: case-insensitive comparison on profile name", set.Position(expr.Pos()))
+				assert.Failf(t, "case-insensitive comparison on profile name", "%s", set.Position(expr.Pos()))
 			}
 		case *ast.SwitchStmt:
 			if profileName(expr.Tag) {
-				t.Errorf("%s: switch on profile name", set.Position(expr.Pos()))
+				assert.Failf(t, "switch on profile name", "%s", set.Position(expr.Pos()))
 			}
 		case *ast.BinaryExpr:
 			if expr.Op != token.EQL && expr.Op != token.NEQ {
 				break
 			}
 			if profileName(expr.X) && !emptyString(expr.Y) || profileName(expr.Y) && !emptyString(expr.X) {
-				t.Errorf("%s: comparison on profile name", set.Position(expr.Pos()))
+				assert.Failf(t, "comparison on profile name", "%s", set.Position(expr.Pos()))
 			}
 		}
 		return true
