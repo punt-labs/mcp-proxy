@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-19
+
 ### Added
 
 - Named profiles can bridge stdio to stateful MCP Streamable HTTP servers.
@@ -24,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--profile-version 1` to require the version 1 schema.
 
 ### Changed
+
+- `install` and `install.sh` fetch the v0.7.0 binary and checksum manifest,
+  verify the exact asset and version before replacement, and no longer
+  require Claude Code or Git or register a plugin marketplace.
 
 - `--config NAME` requires an installed file and matching section. Missing
   profiles no longer select a default URL or trigger local discovery.
