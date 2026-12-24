@@ -425,6 +425,8 @@ Environment variables in a running process do not follow changes in the parent s
 
 **Uncertain delivery.** The proxy forwards unsent messages in order. If a write fails, the daemon may already have received the message. The proxy logs the failure and skips that message on reconnect. An unanswered request from a failed write or a WebSocket policy close gets JSON-RPC error `-32000`, `mcp-proxy: delivery uncertain; request not retried`. Check the outcome before submitting it again.
 
+The proxy tracks up to 4,096 unanswered application requests per WebSocket connection, with a combined limit of 4 MiB of encoded request IDs. Excess requests receive error `-32000` before sending. Replies free capacity. The connection stays open.
+
 **Keepalive.** The proxy sends a WebSocket ping every `MCP_PROXY_PING_INTERVAL`. If no pong arrives within `MCP_PROXY_PONG_TIMEOUT`, it closes the connection and reconnects. This catches a daemon whose TCP connection stays open after it has stopped processing messages.
 
 **Formal specification.** The bridge protocol is described in a [Z specification](docs/mcp-proxy.tex) that has been model-checked with ProB. Some Go tests are derived from the test partitions of that specification.

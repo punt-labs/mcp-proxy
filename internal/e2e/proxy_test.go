@@ -180,7 +180,7 @@ func TestProxy_E2E_PolicyCloseAnswersOutstandingRequests(t *testing.T) {
 				return
 			}
 		}
-		assert.NoError(t, c.Write(r.Context(), websocket.MessageText, []byte(`{"id":1,"result":{}}`)))
+		assert.NoError(t, c.Write(r.Context(), websocket.MessageText, []byte(`{"id":1.0,"result":{}}`)))
 		_ = c.Close(websocket.StatusPolicyViolation, "private-marker")
 	}))
 	defer server.Close()

@@ -411,7 +411,13 @@ func runConnection(
 		} else if next.initialized != nil {
 			hs.initialized = next.initialized
 		} else if id != nil {
-			requests.add(id)
+			if !requests.add(id) {
+				logger.Warn("Outstanding request limit reached; request not sent")
+				if _, err := fmt.Fprintf(stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"mcp-proxy: outstanding request limit reached; request not sent"}}`+"\n", id); err != nil {
+					return &stdoutError{err: err}
+				}
+				return nil
+			}
 			writing = id
 		}
 		if err := conn.Write(connCtx, websocket.MessageText, data); err != nil {
@@ -478,7 +484,7 @@ func runConnection(
 				if valid && env.Method == "" && len(env.ID) != 0 {
 					requests.answered(env.ID)
 				}
-				if valid && env.Method == "" && init != nil && bytes.Equal(env.ID, init.id) && pending.CompareAndSwap(init, nil) {
+				if valid && env.Method == "" && requestKey(env.ID) == requestKey(init.id) && pending.CompareAndSwap(init, nil) {
 					hs.confirmed = len(env.Result) > 0 && env.Result[0] == '{' && env.Error == nil
 					if init.replay {
 						if !hs.confirmed {
@@ -556,6 +562,10 @@ func runConnection(
 		werr := writeFailure(connCtx, err)
 		connCancel(nil)
 		rerr := <-readerDone
+		var se *stdoutError
+		if errors.As(err, &se) {
+			return errors.Join(werr, rerr)
+		}
 		if lifecycle {
 			hs.confirmed = false
 			logger.Warn("Lifecycle write failed; restoring session on reconnect")
@@ -564,7 +574,6 @@ func runConnection(
 		logger.Warn("Daemon write failed; delivery uncertain; message not retried")
 		// The reader has stopped. Only answer a request if no reply raced
 		// the failed write, and never write again after a stdout failure.
-		var se *stdoutError
 		if writing != nil && ctx.Err() == nil && !errors.As(rerr, &se) {
 			return errors.Join(werr, rerr, requests.report(stdout, requestKey(writing)))
 		}
