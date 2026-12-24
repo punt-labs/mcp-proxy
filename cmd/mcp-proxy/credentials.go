@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"maps"
 	"net/http"
 	"strings"
@@ -13,11 +14,13 @@ import (
 // proxyCredentials belongs to one stdio session. The reconnect loop calls
 // suspend only after the failed dial or connection has finished.
 type proxyCredentials struct {
-	name, url string
-	profile   config.Profile
-	headers   map[string]string
-	current   [sha256.Size]byte
-	refused   map[[sha256.Size]byte]bool
+	name, url   string
+	profile     config.Profile
+	headers     map[string]string
+	current     [sha256.Size]byte
+	reload      bool
+	listener    string
+	proofFailed bool
 }
 
 // Credential failures have fixed descriptions. TOML errors can quote secrets.
@@ -41,32 +44,37 @@ func (p *proxyCredentials) suspend() bool {
 		}
 		p.current = sha256.Sum256([]byte(value))
 	}
-	if p.refused == nil {
-		p.refused = make(map[[sha256.Size]byte]bool)
-	}
-	p.refused[p.current] = true
+	p.reload = true
 	return true
 }
 
-func (p *proxyCredentials) prepare(ctx context.Context) (string, map[string]string, error) {
+func (p *proxyCredentials) prepare(ctx context.Context, rotationOnly bool) (string, map[string]string, error) {
 	if p.profile.Auth == "challenge-response" {
 		local, err := p.profile.RunDirectory.Discover()
 		if err != nil {
 			return "", nil, credentialProblem("cannot read or validate private listener credentials")
 		}
-		p.current = local.CredentialID()
-		if p.refused[p.current] {
+		listener := local.URL("ws", p.profile.URL)
+		credential := local.CredentialID()
+		// A listener that failed mutual proof could be an unrelated process
+		// occupying a stale port. Require fresh local discovery evidence.
+		if p.proofFailed && listener == p.listener && credential == p.current {
+			return "", nil, credentialProblem("daemon identity mismatch; check private listener and token")
+		}
+		if rotationOnly && credential == p.current && listener == p.listener {
 			return "", nil, errUnchanged
 		}
+		p.current, p.listener = credential, listener
 		h, err := local.Authorize(ctx, p.headers)
-		return local.URL("ws", p.profile.URL), h, err
+		p.proofFailed = errors.Is(err, config.ErrInvalidDaemonProof)
+		return listener, h, err
 	}
-	if len(p.refused) > 0 {
+	if p.reload {
 		fresh, err := config.Load(p.name)
 		if err != nil {
 			return "", nil, credentialProblem("cannot read or validate replacement profile")
 		}
-		if err := p.replace(fresh); err != nil {
+		if err := p.replace(fresh, rotationOnly); err != nil {
 			return "", nil, err
 		}
 	}
@@ -74,7 +82,7 @@ func (p *proxyCredentials) prepare(ctx context.Context) (string, map[string]stri
 }
 
 // A different destination, CA or routing header must never receive this session.
-func (p *proxyCredentials) replace(fresh config.Profile) error {
+func (p *proxyCredentials) replace(fresh config.Profile, rotationOnly bool) error {
 	value, rest := authorization(fresh.Headers)
 	_, original := authorization(p.profile.Headers)
 	if fresh.Version != 0 || fresh.URL != p.url || fresh.CACert != p.profile.CACert || !maps.Equal(original, rest) {
@@ -83,9 +91,11 @@ func (p *proxyCredentials) replace(fresh config.Profile) error {
 	if value == "" {
 		return credentialProblem("missing or ambiguous replacement authorization header")
 	}
-	if p.refused[sha256.Sum256([]byte(value))] {
+	credential := sha256.Sum256([]byte(value))
+	if rotationOnly && credential == p.current {
 		return errUnchanged
 	}
+	p.current = credential
 	p.headers = fresh.Headers
 	return nil
 }

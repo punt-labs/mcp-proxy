@@ -240,7 +240,8 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 		addr := u.Host
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			logger.Debug("Daemon rejected WebSocket authorization", "status", resp.StatusCode)
-			return nil, &AuthorizationError{Err: fmt.Errorf("dialing %s: %w", addr, err)}
+			denied := &AuthorizationError{Err: fmt.Errorf("dialing %s: %w", addr, err)}
+			return nil, WithRetryAfter(denied, resp.Header.Get("Retry-After"))
 		}
 
 		var netErr *net.OpError
@@ -267,7 +268,8 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 
 		if resp != nil {
 			logger.Debug("Daemon dial failed", "reason", "upgrade_or_transport", "status", resp.StatusCode)
-			return nil, fmt.Errorf("dialing %s: HTTP status %d: %w", addr, resp.StatusCode, err)
+			failure := fmt.Errorf("dialing %s: HTTP status %d: %w", addr, resp.StatusCode, err)
+			return nil, WithRetryAfter(failure, resp.Header.Get("Retry-After"))
 		}
 		logger.Debug("Daemon dial failed", "reason", "upgrade_or_transport")
 		return nil, fmt.Errorf("dialing %s: %w", addr, err)

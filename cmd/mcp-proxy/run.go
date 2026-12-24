@@ -45,8 +45,8 @@ func runProxy(credentials *proxyCredentials, id session.Identity, caCert string,
 	go forceExitOnSecondSignal(ctx, stderr)
 
 	dialLogger := logger.With("component", toolName+".transport")
-	dial := func(dialCtx context.Context) (reconnect.Conn, error) {
-		rawURL, h, err := credentials.prepare(dialCtx)
+	dial := func(dialCtx context.Context, rotationOnly bool) (reconnect.Conn, error) {
+		rawURL, h, err := credentials.prepare(dialCtx, rotationOnly)
 		if err != nil {
 			return nil, fmt.Errorf("preparing upgrade headers: %w", err)
 		}
@@ -62,7 +62,7 @@ func runProxy(credentials *proxyCredentials, id session.Identity, caCert string,
 		Stderr: stderr,
 		OnDenied: func() reconnect.DialFunc {
 			if credentials.suspend() {
-				return dial
+				return func(ctx context.Context) (reconnect.Conn, error) { return dial(ctx, true) }
 			}
 			return nil
 		},
@@ -72,7 +72,8 @@ func runProxy(credentials *proxyCredentials, id session.Identity, caCert string,
 	}
 	logger.Debug("config", "ping_interval", cfg.PingInterval, "pong_timeout", cfg.PongTimeout, "request_timeout", cfg.RequestTimeout)
 
-	return reconnect.RunWithConfig(ctx, stdin, stdout, dial, cfg, logger.With("component", toolName+".reconnect"))
+	connect := func(ctx context.Context) (reconnect.Conn, error) { return dial(ctx, false) }
+	return reconnect.RunWithConfig(ctx, stdin, stdout, connect, cfg, logger.With("component", toolName+".reconnect"))
 }
 
 // runHook does the one-shot hook relay.

@@ -37,9 +37,8 @@ type DialFunc func(ctx context.Context) (Conn, error)
 
 // Config holds tunable parameters for the reconnecting bridge.
 type Config struct {
-	// OnDenied captures the refused credentials and returns a restricted
-	// dialer. It must check eligibility locally before any network traffic.
-	// Without a replacement dialer, only shutdown can end the suspension.
+	// OnDenied returns an optional fast dialer that may contact the server
+	// only after local rotation. The normal dialer probes on a slower schedule.
 	OnDenied func() DialFunc
 	Stderr   io.Writer
 
@@ -213,23 +212,28 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 	var hs handshake
 	attempt := 0
 	connNum := 0
-	activeDial := dial
+	var rotated DialFunc
+	var nextProbe, notBefore time.Time
+	var probeDelay time.Duration
+	scheduleProbe := func() {
+		probeDelay = min(max(5*time.Second, 2*probeDelay), time.Minute)
+		nextProbe = time.Now().Add(probeDelay)
+	}
 	var lastReason string
 	suspend := func() {
-		activeDial = nil
+		rotated = nil
 		if cfg.OnDenied != nil {
-			activeDial = cfg.OnDenied()
+			rotated = cfg.OnDenied()
 		}
 		if !h.suspended {
-			logger.Warn("Daemon authorization denied; action required", "backoff", nextBackoff(attempt))
+			probeDelay = 0
+			attempt = 0
 			if cfg.Stderr != nil {
-				action := "rotate the credential file to resume"
-				if activeDial == nil {
-					action = "update credentials and restart this proxy; no reloadable credential source"
-				}
-				_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; connection suspended; action required:", action)
+				_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; action required: check access or credentials; rechecking automatically")
 			}
 		}
+		scheduleProbe()
+		logger.Warn("Daemon authorization denied; application traffic suspended", "backoff", max(probeDelay, time.Until(notBefore)))
 		h.suspended = true
 		attempt = min(attempt+1, len(backoffSteps))
 	}
@@ -250,7 +254,15 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			return ctx.Err()
 		}
 		if attempt > 0 {
-			if err := waitHolding(ctx, nextBackoff(attempt-1), lines, stdinClosed, h); err != nil {
+			wait := nextBackoff(attempt - 1)
+			if h.suspended {
+				if until := time.Until(nextProbe); rotated == nil || until < wait {
+					wait = until
+				}
+			}
+			// Retry-After is a lower bound even for newly rotated credentials.
+			wait = max(wait, time.Until(notBefore))
+			if err := waitHolding(ctx, wait, lines, stdinClosed, h); err != nil {
 				if errors.Is(err, errStdinClosed) {
 					return stdinGone()
 				}
@@ -265,9 +277,10 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			return stdinGone()
 		default:
 		}
-		if activeDial == nil {
-			attempt = min(attempt+1, len(backoffSteps))
-			continue
+		activeDial := dial
+		probe := h.suspended && !time.Now().Before(nextProbe)
+		if h.suspended && !probe {
+			activeDial = rotated
 		}
 		conn, err := dialHolding(ctx, activeDial, lines, stdinClosed, h)
 		if err != nil {
@@ -281,12 +294,19 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			if errors.Is(err, errStdinClosed) {
 				return stdinGone()
 			}
+			var retry *transport.RetryAfterError
+			if errors.As(err, &retry) {
+				notBefore = retry.NotBefore
+			}
 			var denied *transport.AuthorizationError
 			if errors.As(err, &denied) {
 				suspend()
 				continue
 			}
 			if h.suspended {
+				if probe {
+					scheduleProbe()
+				}
 				reason := transport.FailureReason(err)
 				if reason != lastReason {
 					logger.Warn("Authorization still suspended", "reason", reason, "backoff", nextBackoff(attempt))
@@ -300,9 +320,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		}
 
 		// A WebSocket upgrade alone does not establish an MCP session.
-		activeDial = dial
 		lastReason = ""
-		h.suspended = false
 		connNum++
 		isReconnect := connNum > 1
 		logger.Info("Connected to daemon", "reconnected", isReconnect)
@@ -342,6 +360,9 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
 			suspend()
 			continue
+		}
+		if h.suspended && probe {
+			scheduleProbe()
 		}
 		if hs.confirmed {
 			attempt = 0
@@ -511,6 +532,34 @@ func runConnection(
 		}
 	}()
 
+	// A policy close can immediately follow a successful upgrade. Require a
+	// control-frame round trip before using a probe for any MCP traffic.
+	if h.suspended {
+		timeout := cfg.PongTimeout
+		if timeout <= 0 {
+			timeout = 2 * time.Second
+		}
+		pingCtx, stop := context.WithTimeout(connCtx, timeout)
+		done := make(chan struct{})
+		var pingErr error
+		go func() {
+			pingErr = conn.Ping(pingCtx)
+			close(done)
+		}()
+		err := hold(pingCtx, h, lines, stdinClosed, done)
+		stop()
+		<-done
+		if err != nil || pingErr != nil || connCtx.Err() != nil {
+			cause := context.Cause(connCtx)
+			connCancel(nil)
+			rerr := <-readerDone
+			if errors.Is(err, errStdinClosed) {
+				return &stdinClosedError{scan: scanResult(stdinDone), reader: rerr}
+			}
+			return errors.Join(err, pingErr, cause, rerr)
+		}
+	}
+
 	// Replay handshake on reconnect, before retrying pending messages.
 	// Both frames are written without waiting for the daemon's initialize
 	// response in between. This is safe because MCP daemons (Python SDK)
@@ -555,6 +604,13 @@ func runConnection(
 			return errors.Join(fmt.Errorf("waiting for replayed initialize: %w", err), cause, rerr)
 		}
 		logger.Info("Handshake replay finished", "outcome", "success")
+	}
+	if h.suspended && connCtx.Err() == nil {
+		h.suspended = false
+		logger.Info("Daemon authorization restored")
+		if cfg.Stderr != nil {
+			_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization restored; connection resumed")
+		}
 	}
 
 	// Writer: channel -> daemon. Runs in this goroutine.

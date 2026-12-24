@@ -14,6 +14,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRun_SlowAuthorizationProbesUntilCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 196*time.Second)
+		defer cancel()
+		stdin, writer := io.Pipe()
+		defer writer.Close()
+		var diagnostics bytes.Buffer
+		var probes []int64
+		start := time.Now()
+		err := RunWithConfig(ctx, stdin, io.Discard, func(context.Context) (Conn, error) {
+			probes = append(probes, time.Since(start).Milliseconds())
+			return nil, &transport.AuthorizationError{Err: errors.New("private-marker")}
+		}, Config{Stderr: &diagnostics}, discardLogger())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, []int64{0, 5000, 15000, 35000, 75000, 135000, 195000}, probes)
+		assert.Equal(t, 1, bytes.Count(diagnostics.Bytes(), []byte("action required")))
+	})
+}
+
 func TestRun_DenialChecksEligibilityUntilCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -38,8 +57,9 @@ func TestRun_DenialChecksEligibilityUntilCancellation(t *testing.T) {
 			return nil, &transport.AuthorizationError{Err: errors.New("private-marker")}
 		}, cfg, discardLogger())
 		require.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, 1, dials)
-		assert.Equal(t, []int64{250, 750, 1750, 3750, 7750, 12750, 17750, 22750}, checks)
+		assert.Equal(t, 3, dials)
+		// The full probes at 5s and 15s also resolve current credentials.
+		assert.Equal(t, []int64{250, 750, 1750, 3750, 10000, 20000, 25000, 30000}, checks)
 		assert.Equal(t, 1, bytes.Count(diagnostics.Bytes(), []byte("action required")))
 		assert.NotContains(t, diagnostics.String(), "private-marker")
 	})

@@ -207,6 +207,58 @@ func TestProxy_E2E_PolicyCloseAnswersOutstandingRequests(t *testing.T) {
 	assert.EqualValues(t, 1, attempts.Load())
 }
 
+func TestProxy_E2E_ServerRestoresAuthorization(t *testing.T) {
+	bin := binaryPath(t)
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	var restored atomic.Bool
+	var attempts atomic.Int32
+	times := make(chan time.Time, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/mcp", r.URL.Path)
+		assert.Equal(t, "Bearer fixed-marker", r.Header.Get("Authorization"))
+		if attempts.Add(1) <= 3 {
+			times <- time.Now()
+		}
+		if !restored.Load() {
+			w.Header().Set("Retry-After", "6")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		d.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := runtimeCommand(t, ctx, bin, "--request-timeout", "500ms", "ws"+strings.TrimPrefix(server.URL, "http")+"/mcp")
+	cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=fixed-marker")
+	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+	cmd.Stdout, cmd.Stderr = out, diagnostics
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	require.True(t, waitForLines(diagnostics, 1, 2*time.Second))
+	_, err = fmt.Fprintln(input, `{"id":1,"method":"tools/call"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 1, 2*time.Second))
+	assert.Contains(t, out.String(), "authorization")
+	restored.Store(true)
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 9*time.Second, 10*time.Millisecond)
+	require.Len(t, times, 2)
+	first, second := <-times, <-times
+	assert.GreaterOrEqual(t, second.Sub(first), 6*time.Second)
+	assert.Empty(t, d.Received())
+	_, err = fmt.Fprintln(input, `{"id":2,"method":"ping"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 2, time.Second))
+	assert.Contains(t, out.String(), `"id":2`)
+	assert.Len(t, d.Received(), 1)
+	assert.EqualValues(t, 2, attempts.Load())
+	assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+	assert.NotContains(t, diagnostics.String(), "fixed-marker")
+}
+
 func TestProxy_E2E_AuthorizationDeniedSuspendsReconnect(t *testing.T) {
 	bin := binaryPath(t)
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusSwitchingProtocols} {
@@ -244,7 +296,7 @@ func TestProxy_E2E_AuthorizationDeniedSuspendsReconnect(t *testing.T) {
 			assert.EqualValues(t, 1, attempts.Load())
 			assert.NotContains(t, diagnostics.String()+out.String(), "private-marker")
 			assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
-			assert.Contains(t, diagnostics.String(), "restart")
+			assert.Contains(t, diagnostics.String(), "automatically")
 			assert.Contains(t, out.String(), `"id":1,"error"`)
 			assert.Contains(t, out.String(), "authorization")
 		})

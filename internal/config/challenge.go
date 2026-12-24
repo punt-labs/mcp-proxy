@@ -20,8 +20,10 @@ import (
 )
 
 var (
-	daemonNonceShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	bindingShape     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	// ErrInvalidDaemonProof identifies a listener that did not prove its identity.
+	ErrInvalidDaemonProof = errors.New("invalid daemon proof")
+	daemonNonceShape      = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	bindingShape          = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
 func randomHex() string {
@@ -76,7 +78,7 @@ func (b Local) challenge(ctx context.Context) (string, string, error) {
 	// The daemon takes the port from its socket, not from the HTTP Host header.
 	scoped := fmt.Sprintf("127.0.0.1:%d:%s", b.port, client)
 	if !daemonNonceShape.MatchString(daemon) || !hmac.Equal([]byte(proof["mac"]), []byte(b.mac(b.spec.Namespace+"-daemon-v1", scoped, daemon))) {
-		return "", "", &transport.AuthorizationError{Err: errors.New("invalid daemon proof")}
+		return "", "", &transport.AuthorizationError{Err: ErrInvalidDaemonProof}
 	}
 	return client, daemon, nil
 }
@@ -116,11 +118,12 @@ func (b Local) authPost(ctx context.Context, action string, fields map[string]st
 		return nil, fmt.Errorf("posting auth request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, &transport.AuthorizationError{Err: fmt.Errorf("auth request: HTTP status %d", resp.StatusCode)}
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("auth request: HTTP status %d", resp.StatusCode)
+		failure := fmt.Errorf("auth request: HTTP status %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			failure = &transport.AuthorizationError{Err: failure}
+		}
+		return nil, transport.WithRetryAfter(failure, resp.Header.Get("Retry-After"))
 	}
 	const maxResponse = 4096
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
