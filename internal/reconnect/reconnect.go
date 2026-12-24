@@ -214,6 +214,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 	attempt := 0
 	connNum := 0
 	activeDial := dial
+	var lastReason string
 	suspend := func() {
 		activeDial = nil
 		if cfg.OnDenied != nil {
@@ -286,7 +287,11 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 				continue
 			}
 			if h.suspended {
-				logger.Debug("Authorization still suspended", "backoff", nextBackoff(attempt))
+				reason := transport.FailureReason(err)
+				if reason != lastReason {
+					logger.Warn("Authorization still suspended", "reason", reason, "backoff", nextBackoff(attempt))
+					lastReason = reason
+				}
 			} else {
 				logger.Warn("Daemon connection failed; retrying", "reason", transport.FailureReason(err), "backoff", nextBackoff(attempt))
 			}
@@ -296,6 +301,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 
 		// A WebSocket upgrade alone does not establish an MCP session.
 		activeDial = dial
+		lastReason = ""
 		h.suspended = false
 		connNum++
 		isReconnect := connNum > 1
@@ -363,7 +369,7 @@ func runConnection(
 	logger *slog.Logger,
 	hs *handshake,
 	isReconnect bool,
-) error {
+) (result error) {
 	connCtx, connCancel := context.WithCancelCause(ctx)
 	defer connCancel(nil)
 
@@ -378,7 +384,20 @@ func runConnection(
 		suppress bool
 	}
 	var pending atomic.Pointer[pendingInit]
-	var writing atomic.Pointer[json.RawMessage]
+	var requests outstanding
+	var writing json.RawMessage
+	defer func() {
+		var se *stdoutError
+		if ctx.Err() != nil || errors.As(result, &se) || websocket.CloseStatus(result) != websocket.StatusPolicyViolation {
+			return
+		}
+		for key := range requests.ids {
+			if err := requests.report(stdout, key); err != nil {
+				result = errors.Join(result, err)
+				return
+			}
+		}
+	}()
 	var lifecycle bool
 	write := func(data []byte) error {
 		var next handshake
@@ -392,12 +411,13 @@ func runConnection(
 		} else if next.initialized != nil {
 			hs.initialized = next.initialized
 		} else if id != nil {
-			writing.Store(&id)
+			requests.add(id)
+			writing = id
 		}
 		if err := conn.Write(connCtx, websocket.MessageText, data); err != nil {
 			return err
 		}
-		writing.Store(nil)
+		writing = nil
 		return nil
 	}
 
@@ -447,8 +467,7 @@ func runConnection(
 			}
 			logger.Debug("daemon->stdout", "size", len(msg))
 
-			init, request := pending.Load(), writing.Load()
-			if init != nil || request != nil {
+			if init := pending.Load(); init != nil {
 				var env struct {
 					ID     json.RawMessage `json:"id"`
 					Result json.RawMessage `json:"result"`
@@ -456,8 +475,8 @@ func runConnection(
 					Method string          `json:"method"`
 				}
 				valid := json.Unmarshal(msg, &env) == nil
-				if valid && request != nil && env.Method == "" && bytes.Equal(env.ID, *request) {
-					writing.CompareAndSwap(request, nil)
+				if valid && env.Method == "" && len(env.ID) != 0 {
+					requests.answered(env.ID)
 				}
 				if valid && env.Method == "" && init != nil && bytes.Equal(env.ID, init.id) && pending.CompareAndSwap(init, nil) {
 					hs.confirmed = len(env.Result) > 0 && env.Result[0] == '{' && env.Error == nil
@@ -474,6 +493,8 @@ func runConnection(
 					}
 					hs.answeredID = init.id
 				}
+			} else if kind, id := classify(msg); kind == kindResponse {
+				requests.answered(id)
 			}
 
 			_, writeErr := fmt.Fprintf(stdout, "%s\n", msg)
@@ -544,10 +565,8 @@ func runConnection(
 		// The reader has stopped. Only answer a request if no reply raced
 		// the failed write, and never write again after a stdout failure.
 		var se *stdoutError
-		if id := writing.Load(); id != nil && ctx.Err() == nil && !errors.As(rerr, &se) {
-			if _, err := fmt.Fprintf(stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"mcp-proxy: delivery uncertain; request not retried"}}`+"\n", *id); err != nil {
-				return errors.Join(werr, rerr, &stdoutError{err: err})
-			}
+		if writing != nil && ctx.Err() == nil && !errors.As(rerr, &se) {
+			return errors.Join(werr, rerr, requests.report(stdout, requestKey(writing)))
 		}
 		return errors.Join(werr, rerr)
 	}

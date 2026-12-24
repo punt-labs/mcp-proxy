@@ -112,7 +112,7 @@ const (
 	kindResponse                 // an id, no method: a client's answer to a server request
 )
 
-// classify returns the kind of msg and, for a request, its id exactly as
+// classify returns the kind of msg and, for a request or response, its id as
 // received.
 func classify(msg []byte) (kind, json.RawMessage) {
 	var env struct {
@@ -129,7 +129,7 @@ func classify(msg []byte) (kind, json.RawMessage) {
 	case env.Method != "":
 		return kindNotification, nil
 	case hasID:
-		return kindResponse, nil
+		return kindResponse, env.ID
 	}
 	return kindUnparseable, nil
 }

@@ -3,9 +3,8 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
-	"fmt"
 	"maps"
+	"net/http"
 	"strings"
 
 	"github.com/punt-labs/mcp-proxy/internal/config"
@@ -21,7 +20,13 @@ type proxyCredentials struct {
 	refused   map[[sha256.Size]byte]bool
 }
 
-var errUnchanged = errors.New("waiting for replacement credentials")
+// Credential failures have fixed descriptions. TOML errors can quote secrets.
+type credentialProblem string
+
+func (e credentialProblem) Error() string         { return string(e) }
+func (e credentialProblem) FailureReason() string { return string(e) }
+
+const errUnchanged credentialProblem = "waiting for replacement credentials"
 
 func (p *proxyCredentials) suspend() bool {
 	if p.profile.Auth != "challenge-response" {
@@ -47,7 +52,7 @@ func (p *proxyCredentials) prepare(ctx context.Context) (string, map[string]stri
 	if p.profile.Auth == "challenge-response" {
 		local, err := p.profile.RunDirectory.Discover()
 		if err != nil {
-			return "", nil, err
+			return "", nil, credentialProblem("cannot read or validate private listener credentials")
 		}
 		p.current = local.CredentialID()
 		if p.refused[p.current] {
@@ -59,27 +64,39 @@ func (p *proxyCredentials) prepare(ctx context.Context) (string, map[string]stri
 	if len(p.refused) > 0 {
 		fresh, err := config.Load(p.name)
 		if err != nil {
-			return "", nil, fmt.Errorf("reloading credential: %w", err)
+			return "", nil, credentialProblem("cannot read or validate replacement profile")
 		}
-		// Ignore changes to unrelated settings. A different destination, CA
-		// or routing header must never receive this session's traffic.
-		value, rest := authorization(fresh.Headers)
-		_, original := authorization(p.profile.Headers)
-		if fresh.Version != 0 || fresh.URL != p.url || fresh.CACert != p.profile.CACert ||
-			!maps.Equal(original, rest) || value == "" || p.refused[sha256.Sum256([]byte(value))] {
-			return "", nil, errUnchanged
+		if err := p.replace(fresh); err != nil {
+			return "", nil, err
 		}
-		p.headers = fresh.Headers
 	}
 	return p.url, p.headers, nil
 }
 
+// A different destination, CA or routing header must never receive this session.
+func (p *proxyCredentials) replace(fresh config.Profile) error {
+	value, rest := authorization(fresh.Headers)
+	_, original := authorization(p.profile.Headers)
+	if fresh.Version != 0 || fresh.URL != p.url || fresh.CACert != p.profile.CACert || !maps.Equal(original, rest) {
+		return credentialProblem("replacement profile conflicts with original settings")
+	}
+	if value == "" {
+		return credentialProblem("missing or ambiguous replacement authorization header")
+	}
+	if p.refused[sha256.Sum256([]byte(value))] {
+		return errUnchanged
+	}
+	p.headers = fresh.Headers
+	return nil
+}
+
 // Reject ambiguous case variants instead of picking a credential by map order.
 func authorization(headers map[string]string) (string, map[string]string) {
-	rest := maps.Clone(headers)
+	rest := make(map[string]string, len(headers))
 	var value string
 	for k, v := range headers {
-		if strings.EqualFold(k, "Authorization") {
+		name := http.CanonicalHeaderKey(k)
+		if name == "Authorization" {
 			if value != "" || strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n") {
 				return "", nil
 			}
@@ -87,8 +104,12 @@ func authorization(headers map[string]string) (string, map[string]string) {
 			if scheme, token, ok := strings.Cut(value, " "); ok {
 				value = strings.ToLower(scheme) + " " + strings.TrimSpace(token)
 			}
-			delete(rest, k)
+			continue
 		}
+		if _, exists := rest[name]; exists {
+			return "", nil
+		}
+		rest[name] = v
 	}
 	return value, rest
 }

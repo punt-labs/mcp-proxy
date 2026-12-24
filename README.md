@@ -423,7 +423,7 @@ The proxy checks local credentials on the same backoff schedule. Rotate the priv
 
 Environment variables in a running process do not follow changes in the parent shell. For an environment-only token, positional URL override or server-side permission change without a new credential, restart the proxy after updating access. The proxy cannot detect a remote grant without contacting the server.
 
-**Uncertain delivery.** The proxy forwards unsent messages in order. If a write fails, the daemon may already have received the message. The proxy logs the failure and skips that message on reconnect. An unanswered request gets JSON-RPC error `-32000`, `mcp-proxy: delivery uncertain; request not retried`. Check the outcome before submitting it again.
+**Uncertain delivery.** The proxy forwards unsent messages in order. If a write fails, the daemon may already have received the message. The proxy logs the failure and skips that message on reconnect. An unanswered request from a failed write or a WebSocket policy close gets JSON-RPC error `-32000`, `mcp-proxy: delivery uncertain; request not retried`. Check the outcome before submitting it again.
 
 **Keepalive.** The proxy sends a WebSocket ping every `MCP_PROXY_PING_INTERVAL`. If no pong arrives within `MCP_PROXY_PONG_TIMEOUT`, it closes the connection and reconnects. This catches a daemon whose TCP connection stays open after it has stopped processing messages.
 
