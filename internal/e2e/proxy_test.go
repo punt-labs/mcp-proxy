@@ -6,13 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/punt-labs/mcp-proxy/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,6 +126,380 @@ func TestProxy_E2E_NoArgs(t *testing.T) {
 	err := cmd.Run()
 	assert.Error(t, err)
 	assert.Contains(t, stderr.String(), "Usage:")
+}
+
+func TestProxy_E2E_DroppedUpgradesBackOff(t *testing.T) {
+	bin := binaryPath(t)
+	attempts := make(chan time.Time, 6)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if assert.NoError(t, err) {
+			select {
+			case attempts <- time.Now():
+			default:
+			}
+			_ = c.CloseNow()
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := runtimeCommand(t, ctx, bin, "ws"+strings.TrimPrefix(server.URL, "http"))
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	var prev time.Time
+	for _, minimum := range []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second} {
+		select {
+		case now := <-attempts:
+			assert.GreaterOrEqual(t, now.Sub(prev), minimum)
+			prev = now
+		case <-ctx.Done():
+			_ = cmd.Wait()
+			require.FailNow(t, "timed out waiting for reconnect")
+		}
+	}
+	require.NoError(t, input.Close())
+	require.NoError(t, cmd.Wait())
+	assert.Empty(t, attempts)
+}
+
+func TestProxy_E2E_OrdinaryDropAnswersOutstandingWithoutReplay(t *testing.T) {
+	bin := binaryPath(t)
+	const (
+		answered  = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+		reply     = `{"jsonrpc":"2.0","id":1,"result":{}}`
+		call      = `{"jsonrpc":"2.0","id":"call","method":"tools/call"}`
+		other     = `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`
+		notice    = `{"jsonrpc":"2.0","method":"notifications/test"}`
+		after     = `{"jsonrpc":"2.0","id":3,"method":"ping"}`
+		recovered = `{"jsonrpc":"2.0","id":3,"result":{}}`
+	)
+	initial := []string{answered, call, notice, other}
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	d.Handler = func([]byte) []byte { return []byte(recovered) }
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) > 1 {
+			d.Server.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		// Drop the socket without a close frame only after the daemon has
+		// received every write. One call has a reply; two do not.
+		defer c.CloseNow()
+		for _, want := range initial {
+			_, msg, err := c.Read(r.Context())
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.Equal(t, want, string(msg))
+		}
+		assert.NoError(t, c.Write(r.Context(), websocket.MessageText, []byte(reply)))
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := runtimeCommand(t, ctx, bin, "ws"+strings.TrimPrefix(server.URL, "http")+"/mcp")
+	cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=")
+	out := &testutil.SafeBuffer{}
+	cmd.Stdout = out
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	for _, line := range initial {
+		_, err = fmt.Fprintln(input, line)
+		require.NoError(t, err)
+	}
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 4*time.Second, 10*time.Millisecond)
+	_, err = fmt.Fprintln(input, after)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return strings.Contains(out.String(), recovered) }, 2*time.Second, 10*time.Millisecond)
+	assert.Equal(t, [][]byte{[]byte(after)}, d.Received())
+	assert.ElementsMatch(t, []string{
+		reply, recovered,
+		`{"jsonrpc":"2.0","id":"call","error":{"code":-32000,"message":"mcp-proxy: delivery uncertain; request not retried"}}`,
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"mcp-proxy: delivery uncertain; request not retried"}}`,
+	}, strings.Split(strings.TrimSpace(out.String()), "\n"))
+}
+
+func TestProxy_E2E_PolicyCloseAnswersOutstandingRequests(t *testing.T) {
+	bin := binaryPath(t)
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		c, err := websocket.Accept(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer c.CloseNow()
+		for range 3 {
+			_, _, err := c.Read(r.Context())
+			if !assert.NoError(t, err) {
+				return
+			}
+		}
+		assert.NoError(t, c.Write(r.Context(), websocket.MessageText, []byte(`{"id":1.0,"result":{}}`)))
+		_ = c.Close(websocket.StatusPolicyViolation, "private-marker")
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	cmd := runtimeCommand(t, ctx, bin, "ws"+strings.TrimPrefix(server.URL, "http"))
+	cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=")
+	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+	cmd.Stdout, cmd.Stderr = out, diagnostics
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	for _, line := range []string{`{"id":1,"method":"ping"}`, `{"method":"notifications/test"}`, `{"id":"call","method":"tools/call"}`} {
+		_, err := fmt.Fprintln(input, line)
+		require.NoError(t, err)
+	}
+	require.True(t, waitForLines(out, 2, 2*time.Second), "got %q", out.String())
+	require.True(t, waitForLines(diagnostics, 1, time.Second))
+	assert.Equal(t, 1, strings.Count(out.String(), `"id":1`))
+	assert.Equal(t, 1, strings.Count(out.String(), `"id":"call","error"`))
+	assert.Contains(t, out.String(), "delivery uncertain")
+	assert.NotContains(t, out.String()+diagnostics.String(), "private-marker")
+	assert.EqualValues(t, 1, attempts.Load())
+}
+
+func TestProxy_E2E_ServerRestoresAuthorization(t *testing.T) {
+	bin := binaryPath(t)
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	var restored atomic.Bool
+	var attempts atomic.Int32
+	times := make(chan time.Time, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/mcp", r.URL.Path)
+		assert.Equal(t, "Bearer fixed-marker", r.Header.Get("Authorization"))
+		if attempts.Add(1) <= 3 {
+			times <- time.Now()
+		}
+		if !restored.Load() {
+			w.Header().Set("Retry-After", "6")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		d.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := runtimeCommand(t, ctx, bin, "--request-timeout", "500ms", "ws"+strings.TrimPrefix(server.URL, "http")+"/mcp")
+	cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=fixed-marker")
+	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+	cmd.Stdout, cmd.Stderr = out, diagnostics
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	require.True(t, waitForLines(diagnostics, 1, 2*time.Second))
+	_, err = fmt.Fprintln(input, `{"id":1,"method":"tools/call"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 1, 2*time.Second))
+	assert.Contains(t, out.String(), "authorization")
+	restored.Store(true)
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 9*time.Second, 10*time.Millisecond)
+	require.Len(t, times, 2)
+	first, second := <-times, <-times
+	assert.GreaterOrEqual(t, second.Sub(first), 6*time.Second)
+	assert.Empty(t, d.Received())
+	_, err = fmt.Fprintln(input, `{"id":2,"method":"ping"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 2, time.Second))
+	assert.Contains(t, out.String(), `"id":2`)
+	assert.Len(t, d.Received(), 1)
+	assert.EqualValues(t, 2, attempts.Load())
+	assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+	assert.Contains(t, diagnostics.String(), "restart the proxy to use a changed MCP_PROXY_TOKEN")
+	assert.NotContains(t, diagnostics.String(), "fixed-marker")
+}
+
+func TestProxy_E2E_AuthorizationDeniedSuspendsReconnect(t *testing.T) {
+	bin := binaryPath(t)
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusSwitchingProtocols} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				if status != http.StatusSwitchingProtocols {
+					w.WriteHeader(status)
+					return
+				}
+				c, err := websocket.Accept(w, r, nil)
+				if assert.NoError(t, err) {
+					_ = c.Close(websocket.StatusPolicyViolation, "private-marker")
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
+			cmd := runtimeCommand(t, ctx, bin, "--request-timeout", "900ms", endpoint)
+			if status == http.StatusForbidden {
+				cmd = profileCmd(t, endpoint, strings.Replace(staticWS, `auth="none"`, `auth="bearer"`, 1)+`harness="none"`, "--request-timeout", "900ms")
+			}
+			cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=private-marker")
+			out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+			cmd.Stdout, cmd.Stderr = out, diagnostics
+			input, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			defer input.Close()
+			require.NoError(t, cmd.Start())
+			assert.True(t, waitForLines(diagnostics, 1, time.Second))
+			_, err = fmt.Fprintln(input, `{"id":1,"method":"tools/list"}`)
+			require.NoError(t, err)
+			assert.True(t, waitForLines(out, 1, 2*time.Second))
+			require.NoError(t, input.Close())
+			assert.NoError(t, cmd.Wait())
+			assert.NoError(t, ctx.Err())
+			assert.EqualValues(t, 1, attempts.Load())
+			assert.NotContains(t, diagnostics.String()+out.String(), "private-marker")
+			assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+			assert.Contains(t, diagnostics.String(), "automatically")
+			assert.Contains(t, diagnostics.String(), "restart the proxy to use a changed MCP_PROXY_TOKEN")
+			assert.Contains(t, out.String(), `"id":1,"error"`)
+			assert.Contains(t, out.String(), "authorization")
+		})
+	}
+}
+
+func TestProxy_E2E_RollbackWaitsForGrantProbe(t *testing.T) {
+	bin := binaryPath(t)
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	var attempts atomic.Int32
+	times := make(chan time.Time, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n <= 3 {
+			times <- time.Now()
+		}
+		if n == 2 {
+			assert.Equal(t, "Bearer marker-b", r.Header.Get("Authorization"))
+		} else {
+			assert.Equal(t, "Bearer marker-a", r.Header.Get("Authorization"))
+		}
+		if n < 3 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		d.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	dir := filepath.Join(home, ".punt-labs", "mcp-proxy")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	rotate := func(token string) {
+		t.Helper()
+		body := fmt.Sprintf("[rollback]\nurl=%q\n[rollback.headers]\nauthorization=%q\n", "ws"+strings.TrimPrefix(server.URL, "http")+"/mcp", "Bearer "+token)
+		path := filepath.Join(dir, "rollback.toml")
+		require.NoError(t, os.WriteFile(path+".next", []byte(body), 0o600))
+		require.NoError(t, os.Rename(path+".next", path))
+	}
+	rotate("marker-a")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--config", "rollback")
+	cmd.Env = append(runtimeEnv(home), "MCP_PROXY_TOKEN=overridden-marker")
+	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+	cmd.Stdout, cmd.Stderr = out, diagnostics
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	require.True(t, waitForLines(diagnostics, 1, 2*time.Second))
+	assert.NotContains(t, diagnostics.String(), "restart")
+	rotate("marker-b")
+	require.Eventually(t, func() bool { return len(times) == 2 }, 3*time.Second, 10*time.Millisecond)
+	rotate("marker-a")
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 8*time.Second, 10*time.Millisecond)
+	require.Len(t, times, 3)
+	first, second, third := <-times, <-times, <-times
+	assert.Less(t, second.Sub(first), 5*time.Second)
+	assert.GreaterOrEqual(t, third.Sub(second), 5*time.Second)
+	assert.Empty(t, d.Received())
+	_, err = fmt.Fprintln(input, `{"id":2,"method":"ping"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 1, 2*time.Second))
+	assert.Contains(t, out.String(), `"id":2`)
+	assert.EqualValues(t, 3, attempts.Load())
+	assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+	assert.NotContains(t, diagnostics.String(), "marker")
+}
+
+func TestProxy_E2E_AuthorizationRotationStaysOnOriginalEndpoint(t *testing.T) {
+	bin := binaryPath(t)
+	var attempts, wrongEndpoint atomic.Int32
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		if r.Header.Get("Authorization") != "Bearer replacement" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		d.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		wrongEndpoint.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer other.Close()
+	home := t.TempDir()
+	dir := filepath.Join(home, ".punt-labs", "mcp-proxy")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	profile := func(s *httptest.Server, token string) {
+		t.Helper()
+		route := "X-Routing"
+		if token == "replacement" {
+			route = "x-routing"
+		}
+		body := fmt.Sprintf("[example]\nurl=%q\n[example.headers]\nauthorization=%q\n%s='same'\n", "ws"+strings.TrimPrefix(s.URL, "http")+"/mcp", "Bearer "+token, route)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "example.toml"), []byte(body), 0o600))
+	}
+	profile(server, "refused")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--config", "example", "--request-timeout", "900ms")
+	cmd.Env = append(runtimeEnv(home), "MCP_PROXY_TOKEN=")
+	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+	cmd.Stdout, cmd.Stderr = out, diagnostics
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	require.True(t, waitForLines(diagnostics, 1, 2*time.Second))
+	profile(other, "wrong-target")
+	_, err = fmt.Fprintln(input, `{"id":1,"method":"tools/list"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 1, 2*time.Second))
+	assert.EqualValues(t, 1, attempts.Load())
+	assert.Zero(t, wrongEndpoint.Load())
+	logs, err := os.ReadFile(filepath.Join(dir, "logs", "mcp-proxy.log"))
+	require.NoError(t, err)
+	assert.Contains(t, string(logs), "replacement profile conflicts with original settings")
+	assert.NotContains(t, string(logs), "wrong-target")
+	profile(server, "replacement")
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 4*time.Second, 10*time.Millisecond)
+	_, err = fmt.Fprintln(input, `{"id":2,"method":"ping"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 2, time.Second))
+	assert.Contains(t, out.String(), `"id":2`)
+	assert.EqualValues(t, 2, attempts.Load())
+	assert.Zero(t, wrongEndpoint.Load())
+	assert.Len(t, d.Received(), 1)
+	assert.NotContains(t, diagnostics.String(), "replacement")
 }
 
 func TestProxy_E2E_ConnectionRefused_Reconnects(t *testing.T) {

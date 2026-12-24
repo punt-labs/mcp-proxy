@@ -39,14 +39,14 @@ func runHealthCheck(ctx context.Context, rawURL string, extraHeaders map[string]
 
 // runProxy runs the long-lived bridge. Signal handling is inside this
 // function, not at the cobra layer (DES-008).
-func runProxy(prepare func(context.Context) (string, map[string]string, error), id session.Identity, caCert string, requestTimeout time.Duration, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
+func runProxy(credentials *proxyCredentials, id session.Identity, caCert string, requestTimeout time.Duration, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go forceExitOnSecondSignal(ctx, stderr)
 
 	dialLogger := logger.With("component", toolName+".transport")
-	dial := func(dialCtx context.Context) (reconnect.Conn, error) {
-		rawURL, h, err := prepare(dialCtx)
+	dial := func(dialCtx context.Context, rotationOnly bool) (reconnect.Conn, error) {
+		rawURL, h, err := credentials.prepare(dialCtx, rotationOnly)
 		if err != nil {
 			return nil, fmt.Errorf("preparing upgrade headers: %w", err)
 		}
@@ -59,13 +59,28 @@ func runProxy(prepare func(context.Context) (string, map[string]string, error), 
 	}
 
 	cfg := reconnect.Config{
+		Stderr:         stderr,
+		InheritedToken: os.Getenv("MCP_PROXY_TOKEN") != "" && credentials.usesEnvironmentToken(),
+		OnRestored:     credentials.restored,
+		OnDenied: func() reconnect.DialFunc {
+			if credentials.suspend() {
+				return func(ctx context.Context) (reconnect.Conn, error) { return dial(ctx, true) }
+			}
+			return nil
+		},
 		PingInterval:   envDuration("MCP_PROXY_PING_INTERVAL", 5*time.Second, logger),
 		PongTimeout:    envDuration("MCP_PROXY_PONG_TIMEOUT", 2*time.Second, logger),
 		RequestTimeout: requestTimeout,
 	}
 	logger.Debug("config", "ping_interval", cfg.PingInterval, "pong_timeout", cfg.PongTimeout, "request_timeout", cfg.RequestTimeout)
 
-	return reconnect.RunWithConfig(ctx, stdin, stdout, dial, cfg, logger.With("component", toolName+".reconnect"))
+	connect := func(ctx context.Context) (reconnect.Conn, error) { return dial(ctx, false) }
+	if credentials.profile.Auth == "challenge-response" {
+		// prepare checks the failed proof's token and listener even on a
+		// scheduled probe. A restored token still needs a fresh proof.
+		cfg.RecheckPeer = connect
+	}
+	return reconnect.RunWithConfig(ctx, stdin, stdout, connect, cfg, logger.With("component", toolName+".reconnect"))
 }
 
 // runHook does the one-shot hook relay.

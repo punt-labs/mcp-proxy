@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,12 @@ type Local struct {
 	port  uint64
 	token string
 	spec  RunDirectory
+}
+
+// CredentialID lets the proxy remember denied tokens without retaining them.
+// A port change alone does not authorize reuse of a refused token.
+func (b Local) CredentialID() [sha256.Size]byte {
+	return sha256.Sum256([]byte(b.token))
 }
 
 // RunDirectory describes a loopback-only mutual proof exchange.

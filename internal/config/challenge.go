@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/punt-labs/mcp-proxy/internal/transport"
 )
 
 var (
@@ -74,7 +76,7 @@ func (b Local) challenge(ctx context.Context) (string, string, error) {
 	// The daemon takes the port from its socket, not from the HTTP Host header.
 	scoped := fmt.Sprintf("127.0.0.1:%d:%s", b.port, client)
 	if !daemonNonceShape.MatchString(daemon) || !hmac.Equal([]byte(proof["mac"]), []byte(b.mac(b.spec.Namespace+"-daemon-v1", scoped, daemon))) {
-		return "", "", errors.New("invalid daemon proof")
+		return "", "", transport.ErrPeerMismatch
 	}
 	return client, daemon, nil
 }
@@ -115,7 +117,11 @@ func (b Local) authPost(ctx context.Context, action string, fields map[string]st
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("auth request: HTTP status %d", resp.StatusCode)
+		failure := fmt.Errorf("auth request: HTTP status %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			failure = &transport.AuthorizationError{Err: failure}
+		}
+		return nil, transport.WithRetryAfter(failure, resp.Header.Get("Retry-After"))
 	}
 	const maxResponse = 4096
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))

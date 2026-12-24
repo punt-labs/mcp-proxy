@@ -288,18 +288,11 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 			}
 			return runHook(daemonURL, f.hookEvent, f.hookAsync, id, extraHeaders, caCert, stdin, stdout, stderr, logger)
 		default:
-			prepare := func(ctx context.Context) (string, map[string]string, error) {
-				if prof.Auth != "challenge-response" {
-					return daemonURL, extraHeaders, nil
-				}
-				local, err := prof.RunDirectory.Discover()
-				if err != nil {
-					return "", nil, err
-				}
-				h, err := local.Authorize(ctx, extraHeaders)
-				return local.URL("ws", prof.URL), h, err
+			credentials := &proxyCredentials{url: daemonURL, profile: prof, headers: extraHeaders}
+			if len(args) == 0 {
+				credentials.name = f.profile
 			}
-			return runProxy(prepare, id, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
+			return runProxy(credentials, id, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
 		}
 	})
 }

@@ -30,10 +30,12 @@ type stamped struct {
 // timeout times the input rate, and while it drains the stdin goroutine is
 // never blocked.
 type held struct {
-	items   []stamped
-	timeout time.Duration
-	stdout  io.Writer
-	logger  *slog.Logger
+	suspended    bool
+	peerMismatch bool
+	items        []stamped
+	timeout      time.Duration
+	stdout       io.Writer
+	logger       *slog.Logger
 }
 
 func (h *held) len() int { return len(h.items) }
@@ -45,12 +47,6 @@ func (h *held) front() stamped { return h.items[0] }
 func (h *held) pop() {
 	h.items[0] = stamped{}
 	h.items = h.items[1:]
-}
-
-// requeue puts back at the front a message whose write failed. It keeps its
-// arrival time, so it ages with the rest.
-func (h *held) requeue(m stamped) {
-	h.items = append([]stamped{m}, h.items...)
 }
 
 // timer returns a channel that fires when the oldest held message expires,
@@ -66,8 +62,8 @@ func (h *held) timer() (<-chan time.Time, func()) {
 
 // expire removes every message held past its deadline. It answers each
 // request with a JSON-RPC error on stdout and logs the count of dropped
-// notifications, never their content. Only call it while no connection is
-// up: the connection's reader goroutine is the other writer of stdout.
+// notifications, never their content. During replay, serialWriter protects
+// stdout from concurrent writes by the connection reader.
 func (h *held) expire(now time.Time) error {
 	var notifications, responses, unparseable int
 	// Log on every path: a failed stdout write must not hide the drops that
@@ -86,9 +82,15 @@ func (h *held) expire(now time.Time) error {
 		k, id := classify(m.data)
 		switch k {
 		case kindRequest:
+			message := fmt.Sprintf("daemon unreachable for %s", h.timeout)
+			if h.peerMismatch {
+				message = "daemon identity mismatch; action required: verify private listener and token"
+			} else if h.suspended {
+				message = "authorization denied; action required: check access or credentials; rechecking automatically"
+			}
 			resp := fmt.Appendf(nil,
-				`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"mcp-proxy: daemon unreachable for %s"}}`,
-				id, h.timeout)
+				`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"mcp-proxy: %s"}}`,
+				id, message)
 			if _, err := h.stdout.Write(append(resp, '\n')); err != nil {
 				return &stdoutError{err: err}
 			}
@@ -113,7 +115,7 @@ const (
 	kindResponse                 // an id, no method: a client's answer to a server request
 )
 
-// classify returns the kind of msg and, for a request, its id exactly as
+// classify returns the kind of msg and, for a request or response, its id as
 // received.
 func classify(msg []byte) (kind, json.RawMessage) {
 	var env struct {
@@ -130,7 +132,7 @@ func classify(msg []byte) (kind, json.RawMessage) {
 	case env.Method != "":
 		return kindNotification, nil
 	case hasID:
-		return kindResponse, nil
+		return kindResponse, env.ID
 	}
 	return kindUnparseable, nil
 }

@@ -6,26 +6,28 @@ import "encoding/json"
 // Daemons that open a fresh ServerSession per WebSocket connection require an
 // initialize/notifications/initialized exchange before accepting tool calls.
 type handshake struct {
+	answeredID  json.RawMessage // initialize response already forwarded to the client
+	confirmed   bool            // current connection received a successful initialize result
 	initRequest []byte          // verbatim "initialize" request from client
 	initID      json.RawMessage // the "id" field from the initialize request
 	initialized []byte          // verbatim "notifications/initialized" notification
 }
 
 // sniff inspects a JSON-RPC line and caches it if it is part of the MCP handshake.
-// Only the top-level "method" and "id" fields are parsed.
-func (h *handshake) sniff(line []byte) {
+// It returns the request ID, or nil for a response or notification.
+func (h *handshake) sniff(line []byte) json.RawMessage {
 	var env struct {
 		Method string          `json:"method"`
 		ID     json.RawMessage `json:"id"`
 	}
 	if json.Unmarshal(line, &env) != nil {
-		return
+		return nil
 	}
 
 	switch env.Method {
 	case "initialize":
 		if len(env.ID) == 0 || string(env.ID) == "null" {
-			return // malformed — don't cache
+			return nil // malformed — don't cache
 		}
 		cp := make([]byte, len(line))
 		copy(cp, line)
@@ -36,6 +38,10 @@ func (h *handshake) sniff(line []byte) {
 		copy(cp, line)
 		h.initialized = cp
 	}
+	if env.Method == "" || string(env.ID) == "null" {
+		return nil
+	}
+	return env.ID
 }
 
 // cached reports whether at least the initialize request has been cached.
