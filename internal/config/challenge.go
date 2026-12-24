@@ -20,10 +20,8 @@ import (
 )
 
 var (
-	// ErrInvalidDaemonProof identifies a listener that did not prove its identity.
-	ErrInvalidDaemonProof = errors.New("invalid daemon proof")
-	daemonNonceShape      = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	bindingShape          = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	daemonNonceShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	bindingShape     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
 func randomHex() string {
@@ -78,7 +76,7 @@ func (b Local) challenge(ctx context.Context) (string, string, error) {
 	// The daemon takes the port from its socket, not from the HTTP Host header.
 	scoped := fmt.Sprintf("127.0.0.1:%d:%s", b.port, client)
 	if !daemonNonceShape.MatchString(daemon) || !hmac.Equal([]byte(proof["mac"]), []byte(b.mac(b.spec.Namespace+"-daemon-v1", scoped, daemon))) {
-		return "", "", &transport.AuthorizationError{Err: ErrInvalidDaemonProof}
+		return "", "", transport.ErrPeerMismatch
 	}
 	return client, daemon, nil
 }

@@ -5,14 +5,98 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/punt-labs/mcp-proxy/internal/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRun_NoProbeOfUnverifiedPeer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		stdin, writer := io.Pipe()
+		defer writer.Close()
+		dials := 0
+		err := Run(ctx, stdin, io.Discard, func(context.Context) (Conn, error) {
+			dials++
+			return nil, transport.ErrPeerMismatch
+		}, discardLogger())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, 1, dials)
+	})
+}
+
+func TestRun_RetryAfterBlocksEarlyRotation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 131*time.Second)
+		defer cancel()
+		stdin, writer := io.Pipe()
+		defer writer.Close()
+		start := time.Now()
+		var attempts []time.Duration
+		dial := func(context.Context) (Conn, error) {
+			attempts = append(attempts, time.Since(start))
+			denied := &transport.AuthorizationError{Err: errors.New("denied")}
+			return nil, transport.WithRetryAfter(denied, time.Now().UTC().Add(65*time.Second).Format(http.TimeFormat))
+		}
+		err := RunWithConfig(ctx, stdin, io.Discard, dial, Config{OnDenied: func() DialFunc { return dial }}, discardLogger())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, []time.Duration{0, 65 * time.Second, 130 * time.Second}, attempts)
+	})
+}
+
+type refusedProbe struct{ *feedConn }
+
+func (c *refusedProbe) Ping(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (c *refusedProbe) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	select {
+	case <-c.fail:
+		return 0, nil, websocket.CloseError{Code: websocket.StatusPolicyViolation}
+	case <-ctx.Done():
+		return 0, nil, ctx.Err()
+	}
+}
+
+func TestRun_PolicyProbeNeverUsesQueuedCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := &refusedProbe{newFeedConn()}
+		restored := newFeedConn()
+		dials := 0
+		o := startOutage(t, time.Minute, func(context.Context) (Conn, error) {
+			dials++
+			switch dials {
+			case 1:
+				return nil, &transport.AuthorizationError{Err: errors.New("denied")}
+			case 2:
+				return refused, nil
+			default:
+				return restored, nil
+			}
+		})
+		const call = `{"id":2,"method":"tools/call"}`
+		o.send(t, call)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		assert.Empty(t, refused.messages())
+		close(refused.fail)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		assert.Empty(t, refused.messages())
+		assert.Equal(t, []string{call}, restored.messages())
+		require.NoError(t, o.stdin.Close())
+		require.NoError(t, <-o.done)
+	})
+}
 
 func TestRun_SlowAuthorizationProbesUntilCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

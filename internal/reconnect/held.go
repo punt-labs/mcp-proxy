@@ -30,11 +30,12 @@ type stamped struct {
 // timeout times the input rate, and while it drains the stdin goroutine is
 // never blocked.
 type held struct {
-	suspended bool
-	items     []stamped
-	timeout   time.Duration
-	stdout    io.Writer
-	logger    *slog.Logger
+	suspended    bool
+	peerMismatch bool
+	items        []stamped
+	timeout      time.Duration
+	stdout       io.Writer
+	logger       *slog.Logger
 }
 
 func (h *held) len() int { return len(h.items) }
@@ -82,8 +83,10 @@ func (h *held) expire(now time.Time) error {
 		switch k {
 		case kindRequest:
 			message := fmt.Sprintf("daemon unreachable for %s", h.timeout)
-			if h.suspended {
-				message = "authorization denied; action required: refresh credentials"
+			if h.peerMismatch {
+				message = "daemon identity mismatch; action required: verify private listener and token"
+			} else if h.suspended {
+				message = "authorization denied; action required: check access or credentials; rechecking automatically"
 			}
 			resp := fmt.Appendf(nil,
 				`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"mcp-proxy: %s"}}`,

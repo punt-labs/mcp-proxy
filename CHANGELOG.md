@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- WebSocket reconnects back off across immediate drops until MCP initialization succeeds. Authorization denials suspend traffic and keep stdio open while the proxy checks for rotated credentials.
+- WebSocket reconnects back off across immediate drops until MCP initialization succeeds. After authorization denial, the proxy keeps stdio open, detects rotated credentials and rechecks server-side grants with capped delays. It honors `Retry-After` and keeps mismatched endpoints blocked.
 - Failed application writes report uncertain delivery and are never replayed. Unsent messages keep their order and deadlines.
 
 ## [0.7.0] - 2026-12-19

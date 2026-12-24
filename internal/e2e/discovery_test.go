@@ -34,7 +34,7 @@ hooks="disabled"
 `
 
 func TestDiscoveryAuthorizationRecoversAfterRotation(t *testing.T) {
-	for _, reason := range []string{"forbidden", "wrong-peer"} {
+	for _, reason := range []string{"forbidden", "wrong-peer", "wrong-peer-pinned", "restored-grant"} {
 		t.Run(reason, func(t *testing.T) { checkDiscoveryRotation(t, reason) })
 	}
 }
@@ -44,6 +44,7 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 	d := testutil.NewMockDaemon()
 	defer d.Close()
 	var attempts atomic.Int32
+	var first time.Time
 	var client string
 	var mu sync.Mutex
 	const nonce = "00000000000000000000000000000001"
@@ -52,9 +53,17 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/start":
-			if attempts.Add(1) == 1 && reason == "forbidden" {
-				w.WriteHeader(http.StatusForbidden)
-				return
+			if attempts.Add(1) == 1 {
+				first = time.Now()
+				if !strings.HasPrefix(reason, "wrong-peer") {
+					if reason == "restored-grant" {
+						w.Header().Set("Retry-After", "6")
+					}
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+			} else if reason == "restored-grant" {
+				assert.GreaterOrEqual(t, time.Since(first), 6*time.Second)
 			}
 			var fields map[string]string
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields))
@@ -73,14 +82,22 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 		}
 	}))
 	defer srv.Close()
-	cmd := profileCmd(t, "/mcp", localProfile+mapped, "--request-timeout", "900ms")
+	deadline := "900ms"
+	if reason == "wrong-peer-pinned" {
+		deadline = "5500ms" // The first slow probe must not revisit a mismatched listener.
+	}
+	cmd := profileCmd(t, "/mcp", localProfile+mapped, "--request-timeout", deadline)
 	dir := filepath.Join(cmd.Dir, ".sample/state")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	u, err := url.Parse(srv.URL)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "listener"), []byte(u.Port()), 0o600))
 	key := filepath.Join(dir, "secret")
-	require.NoError(t, os.WriteFile(key, []byte(strings.Repeat("z", 43)), 0o600))
+	initial := strings.Repeat("z", 43)
+	if reason == "restored-grant" {
+		initial = fixtureToken
+	}
+	require.NoError(t, os.WriteFile(key, []byte(initial), 0o600))
 	input, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
@@ -89,12 +106,22 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 	defer func() { _ = input.Close(); _ = cmd.Wait() }()
 	_, err = fmt.Fprintln(input, `{"id":1,"method":"tools/list"}`)
 	require.NoError(t, err)
-	require.True(t, waitForLines(out, 1, 3*time.Second), "stdio ended on denial: %s", diagnostics.String())
-	assert.Contains(t, out.String(), "authorization")
+	require.True(t, waitForLines(out, 1, 7*time.Second), "stdio ended on denial: %s", diagnostics.String())
+	if strings.HasPrefix(reason, "wrong-peer") {
+		assert.Contains(t, out.String(), "identity mismatch")
+	} else {
+		assert.Contains(t, out.String(), "authorization")
+	}
 	assert.EqualValues(t, 1, attempts.Load())
 	assert.Zero(t, d.ConnCount())
-	require.NoError(t, os.WriteFile(key, []byte(fixtureToken), 0o600))
-	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 4*time.Second, 10*time.Millisecond)
+	if reason == "wrong-peer-pinned" {
+		assert.Contains(t, diagnostics.String(), "identity mismatch")
+		return
+	}
+	if reason != "restored-grant" {
+		require.NoError(t, os.WriteFile(key, []byte(fixtureToken), 0o600))
+	}
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 7*time.Second, 10*time.Millisecond)
 	_, err = fmt.Fprintln(input, `{"id":2,"method":"ping"}`)
 	require.NoError(t, err)
 	require.True(t, waitForLines(out, 2, time.Second))

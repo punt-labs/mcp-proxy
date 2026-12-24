@@ -220,20 +220,29 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		nextProbe = time.Now().Add(probeDelay)
 	}
 	var lastReason string
-	suspend := func() {
+	suspend := func(mismatch bool) {
 		rotated = nil
 		if cfg.OnDenied != nil {
 			rotated = cfg.OnDenied()
 		}
-		if !h.suspended {
+		if !h.suspended || h.peerMismatch != mismatch {
 			probeDelay = 0
 			attempt = 0
 			if cfg.Stderr != nil {
-				_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; action required: check access or credentials; rechecking automatically")
+				if mismatch {
+					_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: daemon identity mismatch; action required: verify private listener and token")
+				} else {
+					_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; action required: check access or credentials; rechecking automatically")
+				}
 			}
 		}
 		scheduleProbe()
-		logger.Warn("Daemon authorization denied; application traffic suspended", "backoff", max(probeDelay, time.Until(notBefore)))
+		if mismatch {
+			logger.Warn("Daemon identity mismatch; waiting for local listener or token change")
+		} else {
+			logger.Warn("Daemon authorization denied; application traffic suspended", "backoff", max(probeDelay, time.Until(notBefore)))
+		}
+		h.peerMismatch = mismatch
 		h.suspended = true
 		attempt = min(attempt+1, len(backoffSteps))
 	}
@@ -255,7 +264,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		}
 		if attempt > 0 {
 			wait := nextBackoff(attempt - 1)
-			if h.suspended {
+			if h.suspended && !h.peerMismatch {
 				if until := time.Until(nextProbe); rotated == nil || until < wait {
 					wait = until
 				}
@@ -278,8 +287,14 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		default:
 		}
 		activeDial := dial
-		probe := h.suspended && !time.Now().Before(nextProbe)
+		// A failed peer proof is not an access denial. Only fresh local
+		// discovery may select another candidate, which must still prove itself.
+		probe := h.suspended && !h.peerMismatch && !time.Now().Before(nextProbe)
 		if h.suspended && !probe {
+			if rotated == nil {
+				attempt = min(attempt+1, len(backoffSteps))
+				continue
+			}
 			activeDial = rotated
 		}
 		conn, err := dialHolding(ctx, activeDial, lines, stdinClosed, h)
@@ -299,8 +314,9 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 				notBefore = retry.NotBefore
 			}
 			var denied *transport.AuthorizationError
-			if errors.As(err, &denied) {
-				suspend()
+			mismatch := errors.Is(err, transport.ErrPeerMismatch)
+			if mismatch || errors.As(err, &denied) {
+				suspend(mismatch)
 				continue
 			}
 			if h.suspended {
@@ -358,7 +374,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		}
 
 		if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
-			suspend()
+			suspend(false)
 			continue
 		}
 		if h.suspended && probe {
@@ -607,6 +623,7 @@ func runConnection(
 	}
 	if h.suspended && connCtx.Err() == nil {
 		h.suspended = false
+		h.peerMismatch = false
 		logger.Info("Daemon authorization restored")
 		if cfg.Stderr != nil {
 			_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization restored; connection resumed")

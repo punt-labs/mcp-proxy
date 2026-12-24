@@ -417,11 +417,13 @@ Claude Code ◄──────────────► mcp-proxy ◄──
 
 **Reconnect.** After a failed dial or disconnect, the proxy waits 250 ms, 500 ms, 1 s, 2 s, 4 s, then 5 s between attempts until shutdown. A successful MCP `initialize` result resets the delay. Connection failures and delays appear in the private log.
 
-**Authorization suspended.** HTTP 401 or 403 during authorization or upgrade, an invalid daemon proof, or WebSocket policy close 1008 suspends network activity. The proxy keeps stdio open, reports the required action once on stderr, and answers expired requests with an authorization error. Closing stdin or cancelling the process ends the wait.
+**Authorization suspended.** HTTP 401 or 403 during authorization or upgrade, or WebSocket policy close 1008, pauses application traffic. The proxy keeps stdio open, reports the required action once on stderr and answers expired requests with an authorization error. Closing stdin or cancelling the process ends the wait.
 
-The proxy checks local credentials on the same backoff schedule. Rotate the private run-directory token or the existing `Authorization` header in a named unversioned profile. The proxy checks the new credential before forwarding requests. Profile URL, CA path and other headers must remain unchanged. A refused credential stays blocked for the life of the process.
+The proxy rechecks access after 5, 10, 20, 40 and then 60 seconds between attempts, continuing at 60 seconds until access returns or you cancel. A server `Retry-After` can extend the wait, including after rotation. A server-side grant can restore access with the same credential. Checks use the configured authorization exchange and WebSocket upgrade without prompting or sending a tool call. The proxy requires a WebSocket pong and any cached MCP initialization result before releasing queued messages. It reports recovery on stderr.
 
-Environment variables in a running process do not follow changes in the parent shell. For an environment-only token, positional URL override or server-side permission change without a new credential, restart the proxy after updating access. The proxy cannot detect a remote grant without contacting the server.
+The proxy also checks local credentials on the faster reconnect schedule. Rotate the private run-directory token or the existing `Authorization` header in a named unversioned profile. A positional URL override disables profile credential reload. Changing `MCP_PROXY_TOKEN` in the parent shell requires restarting the proxy to inherit the new value.
+
+**Endpoint identity.** Changing a profile URL, CA path or routing header could send credentials or queued traffic to a different service. Reload rejects those changes. An invalid daemon proof can mean an unrelated process owns a stale local port. The proxy waits for a changed private listener port or token and requires a fresh proof before binding or upgrading. A timer alone cannot override an identity mismatch.
 
 **Uncertain delivery.** The proxy forwards unsent messages in order. If a write fails, the daemon may already have received the message. The proxy logs the failure and skips that message on reconnect. An unanswered request from a failed write or a WebSocket policy close gets JSON-RPC error `-32000`, `mcp-proxy: delivery uncertain; request not retried`. Check the outcome before submitting it again.
 

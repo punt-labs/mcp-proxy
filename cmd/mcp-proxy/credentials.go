@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/punt-labs/mcp-proxy/internal/config"
+	"github.com/punt-labs/mcp-proxy/internal/transport"
 )
 
 // proxyCredentials belongs to one stdio session. The reconnect loop calls
@@ -66,7 +67,7 @@ func (p *proxyCredentials) prepare(ctx context.Context, rotationOnly bool) (stri
 		}
 		p.current, p.listener = credential, listener
 		h, err := local.Authorize(ctx, p.headers)
-		p.proofFailed = errors.Is(err, config.ErrInvalidDaemonProof)
+		p.proofFailed = errors.Is(err, transport.ErrPeerMismatch)
 		return listener, h, err
 	}
 	if p.reload {

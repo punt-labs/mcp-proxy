@@ -76,7 +76,11 @@ func (e *InvalidURLError) Unwrap() error {
 	return e.Err
 }
 
-// AuthorizationError marks a refusal that suspends use of the credential.
+// ErrPeerMismatch means the listener failed to authenticate itself. This is
+// distinct from a known server rejecting the client's authorization.
+var ErrPeerMismatch = errors.New("invalid daemon proof")
+
+// AuthorizationError marks a refusal that suspends application traffic.
 type AuthorizationError struct{ Err error }
 
 func (e *AuthorizationError) Error() string { return e.Err.Error() }
@@ -103,6 +107,8 @@ func FailureReason(err error) string {
 		return "ca_certificate"
 	case errors.As(err, &auth):
 		return "authorization_rejected"
+	case errors.Is(err, ErrPeerMismatch):
+		return "daemon_identity_mismatch"
 	case websocket.CloseStatus(err) != -1:
 		return "websocket_closed"
 	case errors.Is(err, io.EOF):

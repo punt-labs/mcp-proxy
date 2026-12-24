@@ -302,7 +302,11 @@ This is the standard Go pattern — `kubectl`, `docker`, and most Go CLI tools u
 
 ### Design
 
-The proxy reconnects automatically with exponential backoff (250ms, 500ms, 1s, 2s, 4s, 5s cap). Dial failures and disconnects share the schedule until the daemon returns a successful `initialize` result. HTTP 401/403 during authorization or upgrade, invalid daemon proof and WebSocket close 1008 suspend network attempts. `internal/reconnect` continues reading stdin and expiring requests. The CLI checks reloadable credentials locally on the same schedule and blocks reuse of refused credentials.
+The proxy reconnects automatically with exponential backoff (250ms, 500ms, 1s, 2s, 4s, 5s cap). Dial failures and disconnects share the schedule until the daemon returns a successful `initialize` result. `internal/reconnect` continues reading stdin and expiring requests during suspension.
+
+HTTP 401/403 during authorization or upgrade and WebSocket close 1008 suspend application traffic. A grant can change without changing a credential. The proxy probes access non-interactively after 5, 10, 20, 40, then 60 seconds indefinitely. Local rotation checks use the faster reconnect schedule. A valid `Retry-After` date or delay sets a lower bound for all network attempts. An accepted upgrade must answer a control ping and complete any cached initialization before application writes resume.
+
+An invalid private listener proof indicates a possible port takeover. Only a local port or token change permits another proof exchange. A changed profile endpoint, CA or routing header cannot redirect the suspended session. No access probe bypasses those checks.
 
 ### Why bridge.Run Can't Be Looped
 
