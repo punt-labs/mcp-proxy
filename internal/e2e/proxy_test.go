@@ -207,6 +207,63 @@ func TestProxy_E2E_AuthorizationDeniedSuspendsReconnect(t *testing.T) {
 	}
 }
 
+func TestProxy_E2E_AuthorizationRotationStaysOnOriginalEndpoint(t *testing.T) {
+	bin := binaryPath(t)
+	var attempts, wrongEndpoint atomic.Int32
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		if r.Header.Get("Authorization") != "Bearer replacement" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		d.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		wrongEndpoint.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer other.Close()
+	home := t.TempDir()
+	dir := filepath.Join(home, ".punt-labs", "mcp-proxy")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	profile := func(s *httptest.Server, token string) {
+		t.Helper()
+		body := fmt.Sprintf("[example]\nurl=%q\n[example.headers]\nauthorization=%q\n", "ws"+strings.TrimPrefix(s.URL, "http")+"/mcp", "Bearer "+token)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "example.toml"), []byte(body), 0o600))
+	}
+	profile(server, "refused")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--config", "example", "--request-timeout", "900ms")
+	cmd.Env = append(runtimeEnv(home), "MCP_PROXY_TOKEN=")
+	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+	cmd.Stdout, cmd.Stderr = out, diagnostics
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	require.True(t, waitForLines(diagnostics, 1, 2*time.Second))
+	profile(other, "wrong-target")
+	_, err = fmt.Fprintln(input, `{"id":1,"method":"tools/list"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 1, 2*time.Second))
+	assert.EqualValues(t, 1, attempts.Load())
+	assert.Zero(t, wrongEndpoint.Load())
+	profile(server, "replacement")
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 4*time.Second, 10*time.Millisecond)
+	_, err = fmt.Fprintln(input, `{"id":2,"method":"ping"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 2, time.Second))
+	assert.Contains(t, out.String(), `"id":2`)
+	assert.EqualValues(t, 2, attempts.Load())
+	assert.Zero(t, wrongEndpoint.Load())
+	assert.Len(t, d.Received(), 1)
+	assert.NotContains(t, diagnostics.String(), "replacement")
+}
+
 func TestProxy_E2E_ConnectionRefused_Reconnects(t *testing.T) {
 	bin := binaryPath(t)
 

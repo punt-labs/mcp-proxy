@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -289,27 +288,11 @@ func dispatch(ctx context.Context, f *flags, configSet, hookSet bool, args []str
 			}
 			return runHook(daemonURL, f.hookEvent, f.hookAsync, id, extraHeaders, caCert, stdin, stdout, stderr, logger)
 		default:
-			var current, refused config.Local
-			prepare := func(ctx context.Context) (string, map[string]string, error) {
-				if prof.Auth != "challenge-response" {
-					return daemonURL, extraHeaders, nil
-				}
-				local, err := prof.RunDirectory.Discover()
-				if err != nil {
-					return "", nil, err
-				}
-				if local.SameCredential(refused) {
-					return "", nil, errors.New("waiting for replacement credentials")
-				}
-				current = local
-				h, err := local.Authorize(ctx, extraHeaders)
-				return local.URL("ws", prof.URL), h, err
+			credentials := &proxyCredentials{url: daemonURL, profile: prof, headers: extraHeaders}
+			if len(args) == 0 {
+				credentials.name = f.profile
 			}
-			suspend := func() bool {
-				refused = current
-				return prof.Auth == "challenge-response"
-			}
-			return runProxy(prepare, suspend, id, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
+			return runProxy(credentials, id, caCert, resolveRequestTimeout(f, prof), stdin, stdout, stderr, logger)
 		}
 	})
 }

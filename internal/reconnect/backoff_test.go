@@ -3,14 +3,47 @@ package reconnect
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/punt-labs/mcp-proxy/internal/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRun_DenialChecksEligibilityUntilCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stdin, writer := io.Pipe()
+		defer writer.Close()
+		var diagnostics bytes.Buffer
+		var checks []int64
+		var dials int
+		start := time.Now()
+		cfg := Config{Stderr: &diagnostics, OnDenied: func() DialFunc {
+			return func(context.Context) (Conn, error) {
+				checks = append(checks, time.Since(start).Milliseconds())
+				if len(checks) == 8 {
+					cancel()
+				}
+				return nil, errors.New("unchanged credential")
+			}
+		}}
+		err := RunWithConfig(ctx, stdin, io.Discard, func(context.Context) (Conn, error) {
+			dials++
+			return nil, &transport.AuthorizationError{Err: errors.New("private-marker")}
+		}, cfg, discardLogger())
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 1, dials)
+		assert.Equal(t, []int64{250, 750, 1750, 3750, 7750, 12750, 17750, 22750}, checks)
+		assert.Equal(t, 1, bytes.Count(diagnostics.Bytes(), []byte("action required")))
+		assert.NotContains(t, diagnostics.String(), "private-marker")
+	})
+}
 
 func TestRun_DropsAndDialFailuresShareBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
