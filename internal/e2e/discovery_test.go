@@ -34,6 +34,13 @@ hooks="disabled"
 `
 
 func TestDiscoveryAuthorizationRecoversAfterRotation(t *testing.T) {
+	for _, reason := range []string{"forbidden", "wrong-peer"} {
+		t.Run(reason, func(t *testing.T) { checkDiscoveryRotation(t, reason) })
+	}
+}
+
+func checkDiscoveryRotation(t *testing.T, reason string) {
+	t.Helper()
 	d := testutil.NewMockDaemon()
 	defer d.Close()
 	var attempts atomic.Int32
@@ -45,7 +52,7 @@ func TestDiscoveryAuthorizationRecoversAfterRotation(t *testing.T) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/start":
-			if attempts.Add(1) == 1 {
+			if attempts.Add(1) == 1 && reason == "forbidden" {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -76,7 +83,6 @@ func TestDiscoveryAuthorizationRecoversAfterRotation(t *testing.T) {
 	require.NoError(t, os.WriteFile(key, []byte(strings.Repeat("z", 43)), 0o600))
 	input, err := cmd.StdinPipe()
 	require.NoError(t, err)
-	defer input.Close()
 	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
 	cmd.Stdout, cmd.Stderr = out, diagnostics
 	require.NoError(t, cmd.Start())

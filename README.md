@@ -415,7 +415,13 @@ Claude Code ◄──────────────► mcp-proxy ◄──
 
 **Forwarding.** Messages pass in both directions over one WebSocket connection. Messages the daemon sends on its own, such as `notifications/tools/list_changed`, appear on stdout as soon as they arrive.
 
-**Reconnect.** After a failed dial or disconnect, the proxy waits 250 ms, 500 ms, 1 s, 2 s, 4 s, then 5 s between attempts until shutdown. A successful MCP `initialize` result resets the delay. HTTP 401 or 403 during authorization or upgrade, or WebSocket policy close 1008, ends the session with an error. Connection failures and delays appear in the private log.
+**Reconnect.** After a failed dial or disconnect, the proxy waits 250 ms, 500 ms, 1 s, 2 s, 4 s, then 5 s between attempts until shutdown. A successful MCP `initialize` result resets the delay. Connection failures and delays appear in the private log.
+
+**Authorization suspended.** HTTP 401 or 403 during authorization or upgrade, an invalid daemon proof, or WebSocket policy close 1008 suspends network activity. The proxy keeps stdio open, reports the required action once on stderr, and answers expired requests with an authorization error. Closing stdin or cancelling the process ends the wait.
+
+The proxy checks local credentials on the same backoff schedule. Rotate the private run-directory token or the existing `Authorization` header in a named unversioned profile. The proxy checks the new credential before forwarding requests. Profile URL, CA path and other headers must remain unchanged. A refused credential stays blocked for the life of the process.
+
+Environment variables in a running process do not follow changes in the parent shell. For an environment-only token, positional URL override or server-side permission change without a new credential, restart the proxy after updating access. The proxy cannot detect a remote grant without contacting the server.
 
 **Uncertain delivery.** The proxy forwards unsent messages in order. If a write fails, the daemon may already have received the message. The proxy logs the failure and skips that message on reconnect. An unanswered request gets JSON-RPC error `-32000`, `mcp-proxy: delivery uncertain; request not retried`. Check the outcome before submitting it again.
 

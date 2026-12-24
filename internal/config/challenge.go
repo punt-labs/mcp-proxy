@@ -76,7 +76,7 @@ func (b Local) challenge(ctx context.Context) (string, string, error) {
 	// The daemon takes the port from its socket, not from the HTTP Host header.
 	scoped := fmt.Sprintf("127.0.0.1:%d:%s", b.port, client)
 	if !daemonNonceShape.MatchString(daemon) || !hmac.Equal([]byte(proof["mac"]), []byte(b.mac(b.spec.Namespace+"-daemon-v1", scoped, daemon))) {
-		return "", "", errors.New("invalid daemon proof")
+		return "", "", &transport.AuthorizationError{Err: errors.New("invalid daemon proof")}
 	}
 	return client, daemon, nil
 }
