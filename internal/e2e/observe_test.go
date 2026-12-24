@@ -50,6 +50,9 @@ func TestObservability_E2E(t *testing.T) {
 	d := testutil.NewMockDaemon()
 	defer d.Close()
 	d.Handler = func(msg []byte) []byte {
+		if strings.Contains(string(msg), `"method":"initialize"`) {
+			return []byte(`{"jsonrpc":"2.0","id":"synthetic-id-marker","result":{}}`)
+		}
 		if strings.Contains(string(msg), "hook/") {
 			return []byte(`{"jsonrpc":"2.0","id":1,"result":{"decision":"allow"}}`)
 		}

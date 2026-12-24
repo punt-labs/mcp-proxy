@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -208,14 +209,22 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// stdin EOF is the shutdown signal; lines still buffered are dropped
-		// because no client is left to receive replies.
+		if attempt > 0 {
+			if err := waitHolding(ctx, nextBackoff(attempt-1), lines, stdinClosed, h); err != nil {
+				if errors.Is(err, errStdinClosed) {
+					return stdinGone()
+				}
+				return err
+			}
+		}
+		// A shutdown can race the retry timer. Check again before dialing.
 		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-stdinClosed:
 			return stdinGone()
 		default:
 		}
-
 		conn, err := dialHolding(ctx, dial, lines, stdinClosed, h)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -228,27 +237,12 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			if errors.Is(err, errStdinClosed) {
 				return stdinGone()
 			}
-			wait := nextBackoff(attempt)
-			if attempt == 0 {
-				logger.Warn("Daemon connection failed; retrying", "reason", transport.FailureReason(err), "backoff", wait)
-			} else {
-				logger.Debug("Daemon connection retry failed", "reason", transport.FailureReason(err), "backoff", wait)
-			}
-			if err := waitHolding(ctx, wait, lines, stdinClosed, h); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				if errors.Is(err, errStdinClosed) {
-					return stdinGone()
-				}
-				return err
-			}
-			attempt++
+			logger.Warn("Daemon connection failed; retrying", "reason", transport.FailureReason(err), "backoff", nextBackoff(attempt))
+			attempt = min(attempt+1, len(backoffSteps))
 			continue
 		}
 
-		// Connected — reset backoff and announce.
-		attempt = 0
+		// A WebSocket upgrade alone does not establish an MCP session.
 		connNum++
 		isReconnect := connNum > 1
 		logger.Info("Connected to daemon", "reconnected", isReconnect)
@@ -285,7 +279,11 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			return err
 		}
 
-		logger.Warn("Daemon connection interrupted; reconnecting", "reason", transport.FailureReason(err))
+		if hs.confirmed {
+			attempt = 0
+		}
+		logger.Warn("Daemon connection interrupted; reconnecting", "reason", transport.FailureReason(err), "backoff", nextBackoff(attempt))
+		attempt = min(attempt+1, len(backoffSteps))
 	}
 }
 
@@ -312,7 +310,30 @@ func runConnection(
 	defer connCancel(nil)
 
 	readerDone := make(chan error, 1)
-	swallowCh := make(chan json.RawMessage, 1)
+	// Register the ID before Write: the daemon can respond before Write returns.
+	// Only the reader sets confirmed; RunWithConfig checks it after readerDone.
+	hs.confirmed = false
+	type pendingInit struct {
+		id     json.RawMessage
+		replay bool
+	}
+	var pending atomic.Pointer[pendingInit]
+	write := func(data []byte) error {
+		var next handshake
+		next.sniff(data)
+		if next.cached() {
+			pending.Store(&pendingInit{id: next.initID})
+		}
+		if err := conn.Write(connCtx, websocket.MessageText, data); err != nil {
+			return err
+		}
+		if next.cached() {
+			hs.initRequest, hs.initID, hs.initialized = next.initRequest, next.initID, nil
+		} else if next.initialized != nil {
+			hs.initialized = next.initialized
+		}
+		return nil
+	}
 
 	// Ping goroutine: periodic liveness check.
 	// Cancels connCtx if the daemon stops responding.
@@ -361,25 +382,23 @@ func runConnection(
 			}
 			logger.Debug("daemon->stdout", "size", len(msg))
 
-			// Check if we should swallow this response (replayed handshake).
-			select {
-			case swallowID := <-swallowCh:
+			if init := pending.Load(); init != nil {
 				var env struct {
-					ID json.RawMessage `json:"id"`
+					ID     json.RawMessage `json:"id"`
+					Result json.RawMessage `json:"result"`
+					Error  json.RawMessage `json:"error"`
 				}
-				if json.Unmarshal(msg, &env) == nil && bytes.Equal(env.ID, swallowID) {
-					logger.Debug("Suppressed replayed initialize response")
-					continue
+				if json.Unmarshal(msg, &env) == nil && bytes.Equal(env.ID, init.id) && pending.CompareAndSwap(init, nil) {
+					hs.confirmed = len(env.Result) > 0 && env.Result[0] == '{' && env.Error == nil
+					if init.replay {
+						if hs.confirmed {
+							logger.Info("Handshake replay finished", "outcome", "success")
+						} else {
+							logger.Warn("Handshake replay finished", "outcome", "failure")
+						}
+						continue
+					}
 				}
-				// Not the one we're looking for — put the ID back.
-				// Non-blocking: if connCancel() fired between our pop and this
-				// put-back, a blocking send would deadlock (writer waits on
-				// readerDone, reader waits on swallowCh).
-				select {
-				case swallowCh <- swallowID:
-				default:
-				}
-			default:
 			}
 
 			_, writeErr := fmt.Fprintf(stdout, "%s\n", msg)
@@ -396,13 +415,8 @@ func runConnection(
 	// process inbound messages sequentially: initialize is fully handled
 	// before notifications/initialized is read from the WebSocket buffer.
 	if isReconnect && hs.cached() {
-		swallowCh <- hs.initID
+		pending.Store(&pendingInit{id: hs.initID, replay: true})
 		if err := conn.Write(connCtx, websocket.MessageText, hs.initRequest); err != nil {
-			// Drain swallowCh so reader doesn't block.
-			select {
-			case <-swallowCh:
-			default:
-			}
 			werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialize: %w", err))
 			connCancel(nil)
 			logger.Info("Handshake replay finished", "outcome", "failure")
@@ -410,17 +424,12 @@ func runConnection(
 		}
 		if hs.initialized != nil {
 			if err := conn.Write(connCtx, websocket.MessageText, hs.initialized); err != nil {
-				select {
-				case <-swallowCh:
-				default:
-				}
 				werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialized: %w", err))
 				connCancel(nil)
 				logger.Info("Handshake replay finished", "outcome", "failure")
 				return errors.Join(werr, <-readerDone)
 			}
 		}
-		logger.Info("Handshake replay finished", "outcome", "success")
 	}
 
 	// Writer: channel -> daemon. Runs in this goroutine.
@@ -428,12 +437,11 @@ func runConnection(
 	for h.len() > 0 {
 		m := h.front()
 		logger.Debug("sending held message", "size", len(m.data))
-		if err := conn.Write(connCtx, websocket.MessageText, m.data); err != nil {
+		if err := write(m.data); err != nil {
 			werr := writeFailure(connCtx, fmt.Errorf("writing held message to daemon: %w", err))
 			connCancel(nil)
 			return errors.Join(werr, <-readerDone)
 		}
-		hs.sniff(m.data)
 		h.pop()
 	}
 
@@ -454,15 +462,13 @@ func runConnection(
 				return &stdinClosedError{scan: scanResult(stdinDone), reader: rerr}
 			}
 			logger.Debug("stdin->daemon", "size", len(m.data))
-			if err := conn.Write(connCtx, websocket.MessageText, m.data); err != nil {
+			if err := write(m.data); err != nil {
 				// Write failed — keep the message, with its arrival time, for retry.
 				h.requeue(m)
 				werr := writeFailure(connCtx, fmt.Errorf("writing to daemon: %w", err))
 				connCancel(nil)
 				return errors.Join(werr, <-readerDone)
 			}
-			// Sniff handshake frames so we can replay the latest on reconnect.
-			hs.sniff(m.data)
 
 		case <-connCtx.Done():
 			// Reader detected disconnect or parent context cancelled.
