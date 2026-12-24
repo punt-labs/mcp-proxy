@@ -164,7 +164,7 @@ func TestProxy_E2E_DroppedUpgradesBackOff(t *testing.T) {
 	assert.Empty(t, attempts)
 }
 
-func TestProxy_E2E_AuthorizationDeniedStopsReconnect(t *testing.T) {
+func TestProxy_E2E_AuthorizationDeniedSuspendsReconnect(t *testing.T) {
 	bin := binaryPath(t)
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusSwitchingProtocols} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -181,18 +181,28 @@ func TestProxy_E2E_AuthorizationDeniedStopsReconnect(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			cmd := runtimeCommand(t, ctx, bin, "ws"+strings.TrimPrefix(server.URL, "http"))
+			cmd := runtimeCommand(t, ctx, bin, "--request-timeout", "900ms", "ws"+strings.TrimPrefix(server.URL, "http"))
+			cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=private-marker")
+			out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+			cmd.Stdout, cmd.Stderr = out, diagnostics
 			input, err := cmd.StdinPipe()
 			require.NoError(t, err)
 			defer input.Close()
-			out, err := cmd.CombinedOutput()
-			require.Error(t, err)
+			require.NoError(t, cmd.Start())
+			assert.True(t, waitForLines(diagnostics, 1, time.Second))
+			_, err = fmt.Fprintln(input, `{"id":1,"method":"tools/list"}`)
+			require.NoError(t, err)
+			assert.True(t, waitForLines(out, 1, 2*time.Second))
+			require.NoError(t, input.Close())
+			assert.NoError(t, cmd.Wait())
 			assert.NoError(t, ctx.Err())
 			assert.EqualValues(t, 1, attempts.Load())
-			assert.NotContains(t, string(out), "private-marker")
-			assert.NotEmpty(t, out)
+			assert.NotContains(t, diagnostics.String()+out.String(), "private-marker")
+			assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+			assert.Contains(t, out.String(), `"id":1,"error"`)
+			assert.Contains(t, out.String(), "authorization")
 		})
 	}
 }

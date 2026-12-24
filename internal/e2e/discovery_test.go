@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,26 +33,70 @@ health_path="/ready"
 hooks="disabled"
 `
 
-func TestDiscoveryAuthorizationDeniedStopsReconnect(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
+func TestDiscoveryAuthorizationRecoversAfterRotation(t *testing.T) {
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	var attempts atomic.Int32
+	var client string
+	var mu sync.Mutex
+	const nonce = "00000000000000000000000000000001"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/start":
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			var fields map[string]string
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields))
+			client = fields["client_nonce"]
+			_, _ = fmt.Fprintf(w, `{"daemon_nonce":%q,"mac":%q}`, nonce, testMAC("orchard-daemon-v1"+r.Host+":"+client+nonce))
+		case "/finish":
+			var fields map[string]string
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields))
+			assert.Equal(t, testMAC("orchard-client-v1"+nonce+client), fields["mac"])
+			_, _ = fmt.Fprint(w, `{"binding":"rotated_ticket"}`)
+		case "/mcp":
+			assert.Equal(t, "Bearer rotated_ticket", r.Header.Get("Authorization"))
+			d.Server.Config.Handler.ServeHTTP(w, r)
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
 	}))
 	defer srv.Close()
-	cmd := profileCmd(t, "/mcp", localProfile+mapped)
+	cmd := profileCmd(t, "/mcp", localProfile+mapped, "--request-timeout", "900ms")
 	dir := filepath.Join(cmd.Dir, ".sample/state")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	u, err := url.Parse(srv.URL)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "listener"), []byte(u.Port()), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "secret"), []byte(fixtureToken), 0o600))
+	key := filepath.Join(dir, "secret")
+	require.NoError(t, os.WriteFile(key, []byte(strings.Repeat("z", 43)), 0o600))
 	input, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	defer input.Close()
-	timer := time.AfterFunc(2*time.Second, func() { _ = input.Close() })
-	defer timer.Stop()
-	out, err := cmd.CombinedOutput()
-	require.Error(t, err)
-	assert.Contains(t, string(out), "403")
+	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+	cmd.Stdout, cmd.Stderr = out, diagnostics
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	_, err = fmt.Fprintln(input, `{"id":1,"method":"tools/list"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 1, 3*time.Second), "stdio ended on denial: %s", diagnostics.String())
+	assert.Contains(t, out.String(), "authorization")
+	assert.EqualValues(t, 1, attempts.Load())
+	assert.Zero(t, d.ConnCount())
+	require.NoError(t, os.WriteFile(key, []byte(fixtureToken), 0o600))
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 4*time.Second, 10*time.Millisecond)
+	_, err = fmt.Fprintln(input, `{"id":2,"method":"ping"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 2, time.Second))
+	assert.Contains(t, out.String(), `"id":2`)
+	assert.Len(t, d.Received(), 1)
+	assert.EqualValues(t, 2, attempts.Load())
+	assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+	assert.NotContains(t, diagnostics.String(), fixtureToken)
 }
 
 func TestProfileDiscovery(t *testing.T) {

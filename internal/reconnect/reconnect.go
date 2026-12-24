@@ -37,6 +37,12 @@ type DialFunc func(ctx context.Context) (Conn, error)
 
 // Config holds tunable parameters for the reconnecting bridge.
 type Config struct {
+	// OnDenied captures the refused credentials and returns a restricted
+	// dialer. It must check eligibility locally before any network traffic.
+	// Without a replacement dialer, only shutdown can end the suspension.
+	OnDenied func() DialFunc
+	Stderr   io.Writer
+
 	// PingInterval is how often to send WebSocket pings to the daemon.
 	// Zero disables pinging.
 	PingInterval time.Duration
@@ -207,6 +213,21 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 	var hs handshake
 	attempt := 0
 	connNum := 0
+	activeDial := dial
+	suspend := func() {
+		if !h.suspended {
+			logger.Warn("Daemon authorization denied; action required", "backoff", nextBackoff(attempt))
+			if cfg.Stderr != nil {
+				_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; action required: refresh credentials; connection suspended")
+			}
+		}
+		h.suspended = true
+		activeDial = nil
+		if cfg.OnDenied != nil {
+			activeDial = cfg.OnDenied()
+		}
+		attempt = min(attempt+1, len(backoffSteps))
+	}
 
 	// stdinGone ends the run because stdin closed while no connection was up.
 	// The client is gone, so unsent messages are dropped; the log counts them,
@@ -239,7 +260,11 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			return stdinGone()
 		default:
 		}
-		conn, err := dialHolding(ctx, dial, lines, stdinClosed, h)
+		if activeDial == nil {
+			attempt = min(attempt+1, len(backoffSteps))
+			continue
+		}
+		conn, err := dialHolding(ctx, activeDial, lines, stdinClosed, h)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -253,15 +278,21 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			}
 			var denied *transport.AuthorizationError
 			if errors.As(err, &denied) {
-				logger.Warn("Daemon authorization rejected; reconnect stopped")
-				return err
+				suspend()
+				continue
 			}
-			logger.Warn("Daemon connection failed; retrying", "reason", transport.FailureReason(err), "backoff", nextBackoff(attempt))
+			if h.suspended {
+				logger.Debug("Authorization still suspended", "backoff", nextBackoff(attempt))
+			} else {
+				logger.Warn("Daemon connection failed; retrying", "reason", transport.FailureReason(err), "backoff", nextBackoff(attempt))
+			}
 			attempt = min(attempt+1, len(backoffSteps))
 			continue
 		}
 
 		// A WebSocket upgrade alone does not establish an MCP session.
+		activeDial = dial
+		h.suspended = false
 		connNum++
 		isReconnect := connNum > 1
 		logger.Info("Connected to daemon", "reconnected", isReconnect)
@@ -299,8 +330,8 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		}
 
 		if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
-			// Do not surface the peer-controlled close reason on stderr.
-			return &transport.AuthorizationError{Err: errors.New("daemon closed connection for policy violation (1008)")}
+			suspend()
+			continue
 		}
 		if hs.confirmed {
 			attempt = 0

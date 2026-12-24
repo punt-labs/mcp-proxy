@@ -23,6 +23,12 @@ type Local struct {
 	spec  RunDirectory
 }
 
+// SameCredential compares private tokens without exposing either to callers.
+// A port change alone does not authorize reuse of a refused token.
+func (b Local) SameCredential(other Local) bool {
+	return b.token == other.token
+}
+
 // RunDirectory describes a loopback-only mutual proof exchange.
 type RunDirectory struct {
 	Directory     string `toml:"run_directory"`

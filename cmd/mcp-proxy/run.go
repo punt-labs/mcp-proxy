@@ -39,7 +39,7 @@ func runHealthCheck(ctx context.Context, rawURL string, extraHeaders map[string]
 
 // runProxy runs the long-lived bridge. Signal handling is inside this
 // function, not at the cobra layer (DES-008).
-func runProxy(prepare func(context.Context) (string, map[string]string, error), id session.Identity, caCert string, requestTimeout time.Duration, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
+func runProxy(prepare func(context.Context) (string, map[string]string, error), suspend func() bool, id session.Identity, caCert string, requestTimeout time.Duration, stdin io.Reader, stdout, stderr io.Writer, logger *slog.Logger) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	go forceExitOnSecondSignal(ctx, stderr)
@@ -59,6 +59,13 @@ func runProxy(prepare func(context.Context) (string, map[string]string, error), 
 	}
 
 	cfg := reconnect.Config{
+		Stderr: stderr,
+		OnDenied: func() reconnect.DialFunc {
+			if suspend() {
+				return dial
+			}
+			return nil
+		},
 		PingInterval:   envDuration("MCP_PROXY_PING_INTERVAL", 5*time.Second, logger),
 		PongTimeout:    envDuration("MCP_PROXY_PONG_TIMEOUT", 2*time.Second, logger),
 		RequestTimeout: requestTimeout,

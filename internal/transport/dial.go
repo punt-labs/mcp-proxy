@@ -76,7 +76,7 @@ func (e *InvalidURLError) Unwrap() error {
 	return e.Err
 }
 
-// AuthorizationError marks an explicit denial that ends automatic dialing.
+// AuthorizationError marks a refusal that suspends use of the credential.
 type AuthorizationError struct{ Err error }
 
 func (e *AuthorizationError) Error() string { return e.Err.Error() }
