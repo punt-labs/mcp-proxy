@@ -128,6 +128,42 @@ func TestProxy_E2E_NoArgs(t *testing.T) {
 	assert.Contains(t, stderr.String(), "Usage:")
 }
 
+func TestProxy_E2E_DroppedUpgradesBackOff(t *testing.T) {
+	bin := binaryPath(t)
+	attempts := make(chan time.Time, 6)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if assert.NoError(t, err) {
+			select {
+			case attempts <- time.Now():
+			default:
+			}
+			_ = c.CloseNow()
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := runtimeCommand(t, ctx, bin, "ws"+strings.TrimPrefix(server.URL, "http"))
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	var prev time.Time
+	for _, minimum := range []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second} {
+		select {
+		case now := <-attempts:
+			assert.GreaterOrEqual(t, now.Sub(prev), minimum)
+			prev = now
+		case <-ctx.Done():
+			_ = cmd.Wait()
+			t.Fatal("timed out waiting for reconnect")
+		}
+	}
+	require.NoError(t, input.Close())
+	require.NoError(t, cmd.Wait())
+	assert.Empty(t, attempts)
+}
+
 func TestProxy_E2E_AuthorizationDeniedStopsReconnect(t *testing.T) {
 	bin := binaryPath(t)
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusSwitchingProtocols} {

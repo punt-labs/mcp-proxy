@@ -759,12 +759,12 @@ Narrow exception to DES-004 (opaque NDJSON forwarding), following the precedent 
 
 **Replay on reconnect:**
 
-1. At the top of each subsequent `runConnection` call — before retrying any `pending` line, before entering the `select` loop — write the cached `initialize` request to the new connection.
-2. Read the daemon's `initialize` response and discard it (the client already has one from the original handshake).
-3. Write the cached `notifications/initialized` notification.
-4. Resume normal forwarding.
+1. Write the cached `initialize` request to the new connection.
+2. Write the cached `notifications/initialized` notification if available.
+3. Wait for a matching successful `initialize` result. Forward it if the client is still waiting for its first reply. Suppress duplicates.
+4. Resume normal forwarding. A rejected replay or a missing result after the request timeout triggers another reconnect. Queued requests retain their original deadlines.
 
-**Parsing scope:** The proxy reads only `method` (string) and `id` (any JSON value) from top-level fields. No schema validation, no inspection of `params`, `result`, or `error`. This is the same depth as DES-011's response parsing.
+**Parsing scope:** The proxy reads top-level `method` and `id`. For a matching initialize reply, it checks for an object `result` without an `error`. It does not inspect capabilities or parameters.
 
 ### Why Cache Verbatim Bytes
 

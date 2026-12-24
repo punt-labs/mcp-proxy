@@ -85,3 +85,33 @@ func TestRun_ResetOnlyAfterInitializeResult(t *testing.T) {
 		assert.Equal(t, "{\"id\":2,\"result\":{}}\n{\"id\":1,\"result\":{}}\n", stdout.String())
 	})
 }
+
+func TestRun_ReplayTimeoutPreservesRequestDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conns := make(chan *feedConn, 4)
+		dial := func(context.Context) (Conn, error) {
+			c := newFeedConn()
+			conns <- c
+			return c, nil
+		}
+		o := startOutage(t, time.Second, dial)
+		const init = `{"id":1,"method":"initialize"}`
+		o.send(t, init)
+		synctest.Wait()
+		require.Len(t, conns, 1)
+		close((<-conns).fail)
+		synctest.Wait()
+		o.send(t, `{"id":2,"method":"tools/call"}`)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Len(t, conns, 1)
+		assert.Equal(t, []string{init}, (<-conns).messages())
+		assert.Contains(t, o.stdout.String(), `"id":2,"error":{"code":-32000,"message":"mcp-proxy: daemon unreachable for 1s"}`)
+		time.Sleep(750 * time.Millisecond)
+		synctest.Wait()
+		require.Len(t, conns, 1)
+		assert.Equal(t, []string{init}, (<-conns).messages())
+		require.NoError(t, o.stdin.Close())
+		require.NoError(t, <-o.done)
+	})
+}
