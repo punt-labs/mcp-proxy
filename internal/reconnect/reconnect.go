@@ -522,6 +522,15 @@ func runConnection(
 			return errors.Join(context.Cause(connCtx), <-readerDone)
 		}
 		m := h.front()
+		// Replay completion can race the expiry timer, and an earlier
+		// write can take the rest of this request's waiting time.
+		if now := time.Now(); !now.Before(m.at.Add(h.timeout)) {
+			if err := h.expire(now); err != nil {
+				connCancel(nil)
+				return errors.Join(err, <-readerDone)
+			}
+			continue
+		}
 		h.pop()
 		logger.Debug("sending held message", "size", len(m.data))
 		if err := write(m.data); err != nil {

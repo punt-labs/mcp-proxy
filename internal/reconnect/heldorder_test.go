@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -25,6 +26,32 @@ type feedConn struct {
 
 func newFeedConn() *feedConn {
 	return &feedConn{in: make(chan []byte, 8), fail: make(chan struct{})}
+}
+
+type slowFeedConn struct{ *feedConn }
+
+func (c *slowFeedConn) Write(ctx context.Context, typ websocket.MessageType, p []byte) error {
+	time.Sleep(time.Second)
+	return c.feedConn.Write(ctx, typ, p)
+}
+
+func TestRunConnection_RechecksDeadlineBeforeEachHeldWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stdout := &testutil.SafeBuffer{}
+		h := newHeld(stdout)
+		h.timeout = time.Second
+		const first = `{"method":"notification"}`
+		h.add(stamped{data: []byte(first), at: time.Now()})
+		h.add(stamped{data: []byte(`{"method":"tools/call","id":7}`), at: time.Now()})
+		lines := make(chan stamped)
+		close(lines)
+		c := &slowFeedConn{newFeedConn()}
+		err := runWith(c, lines, h, &handshake{}, false, Config{})
+		var closed *stdinClosedError
+		require.ErrorAs(t, err, &closed)
+		assert.Equal(t, []string{first}, c.messages())
+		assert.Contains(t, stdout.String(), `"id":7,"error":{"code":-32000`)
+	})
 }
 
 func (c *feedConn) Write(_ context.Context, _ websocket.MessageType, p []byte) error {

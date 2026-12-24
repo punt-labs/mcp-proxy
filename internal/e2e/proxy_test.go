@@ -156,7 +156,7 @@ func TestProxy_E2E_DroppedUpgradesBackOff(t *testing.T) {
 			prev = now
 		case <-ctx.Done():
 			_ = cmd.Wait()
-			t.Fatal("timed out waiting for reconnect")
+			require.FailNow(t, "timed out waiting for reconnect")
 		}
 	}
 	require.NoError(t, input.Close())
