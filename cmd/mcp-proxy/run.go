@@ -59,7 +59,9 @@ func runProxy(credentials *proxyCredentials, id session.Identity, caCert string,
 	}
 
 	cfg := reconnect.Config{
-		Stderr: stderr,
+		Stderr:         stderr,
+		InheritedToken: os.Getenv("MCP_PROXY_TOKEN") != "" && credentials.usesEnvironmentToken(),
+		OnRestored:     credentials.restored,
 		OnDenied: func() reconnect.DialFunc {
 			if credentials.suspend() {
 				return func(ctx context.Context) (reconnect.Conn, error) { return dial(ctx, true) }

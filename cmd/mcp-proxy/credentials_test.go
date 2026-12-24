@@ -16,15 +16,21 @@ func TestCredentialsSeparateRotationFromSlowProbe(t *testing.T) {
 	initial := profile("Bearer first")
 	p := proxyCredentials{name: "daemon", url: url, profile: initial, headers: initial.Headers}
 	require.True(t, p.suspend())
+	assert.Empty(t, p.profile.Headers["Authorization"])
+	assert.Empty(t, p.headers["Authorization"])
 	assert.ErrorIs(t, p.replace(initial, true), errUnchanged)
 	require.NoError(t, p.replace(initial, false))
 	require.NoError(t, p.replace(profile("Bearer second"), true))
 	require.True(t, p.suspend())
+	assert.Empty(t, p.headers["Authorization"])
 	for _, value := range []string{"Bearer second", "bearer  second"} {
 		assert.ErrorIs(t, p.replace(profile(value), true), errUnchanged)
 		assert.NoError(t, p.replace(profile(value), false))
 	}
-	assert.NoError(t, p.replace(initial, true))
+	assert.ErrorIs(t, p.replace(initial, true), errUnchanged)
+	assert.ErrorIs(t, p.replace(profile("bearer  first"), true), errUnchanged)
+	assert.NoError(t, p.replace(initial, false), "scheduled grant probes can reuse a denied token")
+	assert.NoError(t, p.replace(profile("Bearer third"), true), "new credentials still qualify for fast rotation")
 	assert.Error(t, p.replace(profile(""), false))
 	duplicate := profile("Bearer third")
 	duplicate.Headers["authorization"] = "Bearer second"

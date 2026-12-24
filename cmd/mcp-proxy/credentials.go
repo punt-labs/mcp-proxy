@@ -22,6 +22,37 @@ type proxyCredentials struct {
 	reload      bool
 	listener    string
 	proofFailed bool
+	denied      map[rotationKey]struct{}
+}
+
+// A credential refused during this suspension is still eligible for a slow
+// grant probe. Scope local tokens to the listener that actually refused them.
+type rotationKey struct {
+	credential [sha256.Size]byte
+	listener   string
+}
+
+// Bound history even if a file changes indefinitely. At capacity use only
+// scheduled probes until recovery rather than forgetting an earlier denial.
+const maxRotationKeys = 64
+
+func (p *proxyCredentials) eligibleForRotation(credential [sha256.Size]byte, listener string) bool {
+	_, seen := p.denied[rotationKey{credential, listener}]
+	return !seen && len(p.denied) < maxRotationKeys && (credential != p.current || listener != p.listener)
+}
+
+func (p *proxyCredentials) restored() { p.denied = nil }
+
+func (p *proxyCredentials) usesEnvironmentToken() bool {
+	if p.profile.Auth == "challenge-response" {
+		return false
+	}
+	for name := range p.headers {
+		if http.CanonicalHeaderKey(name) == "Authorization" {
+			return false // Profile headers override MCP_PROXY_TOKEN.
+		}
+	}
+	return true
 }
 
 // Credential failures have fixed descriptions. TOML errors can quote secrets.
@@ -33,19 +64,28 @@ func (e credentialProblem) FailureReason() string { return string(e) }
 const errUnchanged credentialProblem = "waiting for replacement credentials"
 
 func (p *proxyCredentials) suspend() bool {
-	if p.profile.Auth != "challenge-response" {
+	if !p.reload && p.profile.Auth != "challenge-response" {
 		// Never load a new credential for a positional URL override. Versioned
 		// static profiles can only use the process's inherited environment.
 		if p.name == "" || p.profile.Version != 0 || p.url != p.profile.URL {
 			return false
 		}
-		value, _ := authorization(p.headers)
+		value, rest := authorization(p.headers)
 		if value == "" {
 			return false
 		}
 		p.current = sha256.Sum256([]byte(value))
+		// Subsequent dials reload the header for that attempt only.
+		p.profile.Headers = rest
+		p.headers = nil
 	}
 	p.reload = true
+	if !p.proofFailed && len(p.denied) < maxRotationKeys {
+		if p.denied == nil {
+			p.denied = make(map[rotationKey]struct{})
+		}
+		p.denied[rotationKey{p.current, p.listener}] = struct{}{}
+	}
 	return true
 }
 
@@ -62,7 +102,7 @@ func (p *proxyCredentials) prepare(ctx context.Context, rotationOnly bool) (stri
 		if p.proofFailed && listener == p.listener && credential == p.current {
 			return "", nil, credentialProblem("daemon identity mismatch; check private listener and token")
 		}
-		if rotationOnly && credential == p.current && listener == p.listener {
+		if rotationOnly && !p.eligibleForRotation(credential, listener) {
 			return "", nil, errUnchanged
 		}
 		p.current, p.listener = credential, listener
@@ -78,6 +118,7 @@ func (p *proxyCredentials) prepare(ctx context.Context, rotationOnly bool) (stri
 		if err := p.replace(fresh, rotationOnly); err != nil {
 			return "", nil, err
 		}
+		return p.url, fresh.Headers, nil
 	}
 	return p.url, p.headers, nil
 }
@@ -93,11 +134,10 @@ func (p *proxyCredentials) replace(fresh config.Profile, rotationOnly bool) erro
 		return credentialProblem("missing or ambiguous replacement authorization header")
 	}
 	credential := sha256.Sum256([]byte(value))
-	if rotationOnly && credential == p.current {
+	if rotationOnly && !p.eligibleForRotation(credential, "") {
 		return errUnchanged
 	}
 	p.current = credential
-	p.headers = fresh.Headers
 	return nil
 }
 

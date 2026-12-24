@@ -256,6 +256,7 @@ func TestProxy_E2E_ServerRestoresAuthorization(t *testing.T) {
 	assert.Len(t, d.Received(), 1)
 	assert.EqualValues(t, 2, attempts.Load())
 	assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+	assert.Contains(t, diagnostics.String(), "restart the proxy to use a changed MCP_PROXY_TOKEN")
 	assert.NotContains(t, diagnostics.String(), "fixed-marker")
 }
 
@@ -297,10 +298,75 @@ func TestProxy_E2E_AuthorizationDeniedSuspendsReconnect(t *testing.T) {
 			assert.NotContains(t, diagnostics.String()+out.String(), "private-marker")
 			assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
 			assert.Contains(t, diagnostics.String(), "automatically")
+			assert.Contains(t, diagnostics.String(), "restart the proxy to use a changed MCP_PROXY_TOKEN")
 			assert.Contains(t, out.String(), `"id":1,"error"`)
 			assert.Contains(t, out.String(), "authorization")
 		})
 	}
+}
+
+func TestProxy_E2E_RollbackWaitsForGrantProbe(t *testing.T) {
+	bin := binaryPath(t)
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	var attempts atomic.Int32
+	times := make(chan time.Time, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n <= 3 {
+			times <- time.Now()
+		}
+		if n == 2 {
+			assert.Equal(t, "Bearer marker-b", r.Header.Get("Authorization"))
+		} else {
+			assert.Equal(t, "Bearer marker-a", r.Header.Get("Authorization"))
+		}
+		if n < 3 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		d.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	dir := filepath.Join(home, ".punt-labs", "mcp-proxy")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	rotate := func(token string) {
+		t.Helper()
+		body := fmt.Sprintf("[rollback]\nurl=%q\n[rollback.headers]\nauthorization=%q\n", "ws"+strings.TrimPrefix(server.URL, "http")+"/mcp", "Bearer "+token)
+		path := filepath.Join(dir, "rollback.toml")
+		require.NoError(t, os.WriteFile(path+".next", []byte(body), 0o600))
+		require.NoError(t, os.Rename(path+".next", path))
+	}
+	rotate("marker-a")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--config", "rollback")
+	cmd.Env = append(runtimeEnv(home), "MCP_PROXY_TOKEN=overridden-marker")
+	out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
+	cmd.Stdout, cmd.Stderr = out, diagnostics
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	require.True(t, waitForLines(diagnostics, 1, 2*time.Second))
+	assert.NotContains(t, diagnostics.String(), "restart")
+	rotate("marker-b")
+	require.Eventually(t, func() bool { return len(times) == 2 }, 3*time.Second, 10*time.Millisecond)
+	rotate("marker-a")
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 8*time.Second, 10*time.Millisecond)
+	require.Len(t, times, 3)
+	first, second, third := <-times, <-times, <-times
+	assert.Less(t, second.Sub(first), 5*time.Second)
+	assert.GreaterOrEqual(t, third.Sub(second), 5*time.Second)
+	assert.Empty(t, d.Received())
+	_, err = fmt.Fprintln(input, `{"id":2,"method":"ping"}`)
+	require.NoError(t, err)
+	require.True(t, waitForLines(out, 1, 2*time.Second))
+	assert.Contains(t, out.String(), `"id":2`)
+	assert.EqualValues(t, 3, attempts.Load())
+	assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+	assert.NotContains(t, diagnostics.String(), "marker")
 }
 
 func TestProxy_E2E_AuthorizationRotationStaysOnOriginalEndpoint(t *testing.T) {

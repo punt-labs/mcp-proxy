@@ -40,7 +40,11 @@ type Config struct {
 	// OnDenied returns an optional fast dialer that may contact the server
 	// only after local rotation. The normal dialer probes on a slower schedule.
 	OnDenied func() DialFunc
-	Stderr   io.Writer
+	// OnRestored clears rotation history after the connection is usable.
+	OnRestored func()
+	// InheritedToken means the effective bearer comes from the environment.
+	InheritedToken bool
+	Stderr         io.Writer
 
 	// PingInterval is how often to send WebSocket pings to the daemon.
 	// Zero disables pinging.
@@ -235,6 +239,8 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			if cfg.Stderr != nil {
 				if mismatch {
 					_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: daemon identity mismatch; action required: verify private listener and token")
+				} else if cfg.InheritedToken {
+					_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; action required: check access or restart the proxy to use a changed MCP_PROXY_TOKEN; rechecking access automatically")
 				} else {
 					_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; action required: check access or credentials; rechecking automatically")
 				}
@@ -628,6 +634,9 @@ func runConnection(
 	if h.suspended && connCtx.Err() == nil {
 		h.suspended = false
 		h.peerMismatch = false
+		if cfg.OnRestored != nil {
+			cfg.OnRestored()
+		}
 		logger.Info("Daemon authorization restored")
 		if cfg.Stderr != nil {
 			_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization restored; connection resumed")
