@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- WebSocket reconnects back off across immediate drops until MCP initialization succeeds. Explicit authorization denials stop retries.
+- Failed application writes report uncertain delivery and are never replayed. Unsent messages keep their order and deadlines.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added

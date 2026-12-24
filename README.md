@@ -128,7 +128,7 @@ Then, in your Claude Code MCP configuration, run `mcp-proxy` with the daemon's U
 ## Features
 
 - **One server for many sessions** --- every Claude Code session connects to the same daemon, so state such as loaded models, connection pools, or a single device is held once instead of once per session.
-- **Reconnect** --- when the daemon disconnects, the proxy keeps the Claude Code session open, retries with backoff, and resends the message that had not been delivered.
+- **Reconnect** --- when the daemon disconnects, the proxy keeps the Claude Code session open, retries with backoff, and forwards messages whose first write is still pending.
 - **Handshake replay** --- after a reconnect, the proxy resends the client's cached MCP `initialize` request and `notifications/initialized` notification, so a restarted or upgraded daemon can take requests without a Claude Code restart.
 - **Keepalive** --- WebSocket ping and pong frames detect a daemon that holds the connection open but has stopped responding.
 - **Session key** --- the proxy tells the daemon which Claude Code session it serves, so the daemon can keep separate state per session.
@@ -415,7 +415,9 @@ Claude Code ◄──────────────► mcp-proxy ◄──
 
 **Forwarding.** Messages pass in both directions over one WebSocket connection. Messages the daemon sends on its own, such as `notifications/tools/list_changed`, appear on stdout as soon as they arrive.
 
-**Reconnect.** When the connection is lost (network failure, WebSocket close, or pong timeout), the proxy reconnects with exponential backoff starting at 250 ms and capped at 5 seconds. Messages read from stdin during the outage are sent on the new connection. Connection status is recorded in the private log.
+**Reconnect.** After a failed dial or disconnect, the proxy waits 250 ms, 500 ms, 1 s, 2 s, 4 s, then 5 s between attempts until shutdown. A successful MCP `initialize` result resets the delay. HTTP 401 or 403 during authorization or upgrade, or WebSocket policy close 1008, ends the session with an error. Connection failures and delays appear in the private log.
+
+**Uncertain delivery.** The proxy forwards unsent messages in order. If a write fails, the daemon may already have received the message. The proxy logs the failure and skips that message on reconnect. An unanswered request gets JSON-RPC error `-32000`, `mcp-proxy: delivery uncertain; request not retried`. Check the outcome before submitting it again.
 
 **Keepalive.** The proxy sends a WebSocket ping every `MCP_PROXY_PING_INTERVAL`. If no pong arrives within `MCP_PROXY_PONG_TIMEOUT`, it closes the connection and reconnects. This catches a daemon whose TCP connection stays open after it has stopped processing messages.
 

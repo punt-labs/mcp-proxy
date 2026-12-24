@@ -302,7 +302,7 @@ This is the standard Go pattern — `kubectl`, `docker`, and most Go CLI tools u
 
 ### Design
 
-The proxy reconnects automatically with exponential backoff (250ms, 500ms, 1s, 2s, 4s, 5s cap). Messages are preserved across reconnects — no data loss. Implemented in `internal/reconnect`.
+The proxy reconnects automatically with exponential backoff (250ms, 500ms, 1s, 2s, 4s, 5s cap). Dial failures and disconnects share the schedule until the daemon returns a successful `initialize` result. HTTP 401/403 during authorization or upgrade and WebSocket close 1008 stop retries. Implemented in `internal/reconnect`.
 
 ### Why bridge.Run Can't Be Looped
 
@@ -321,7 +321,7 @@ daemon → conn → [reader goroutine] → stdout
 
 **Per-connection**: writer reads from channel, writes to conn. Reader reads from conn, writes to stdout. Either can trigger reconnect.
 
-**Message preservation**: if `conn.Write` fails, the consumed line is returned as `pending` and retried on the next connection. When the reader detects disconnect (cancels `connCtx`), no line was consumed from the channel — nothing lost.
+**Message preservation**: the proxy holds lines until their first write attempt. A write error leaves delivery uncertain. Once the reader stops, the proxy reports the error to the client for any such request without a reply. Only MCP lifecycle frames are replayed (DES-016).
 
 ### Key Coordination Detail
 
@@ -983,8 +983,8 @@ When it passes that deadline:
 The proxy keeps running and keeps retrying the connection with the DES-009
 backoff. The retry itself has no limit; only each message's wait does.
 Messages still held when the daemon returns are sent in order, after the
-handshake replay (DES-016). A message whose write failed keeps its original
-arrival time. stdin EOF still ends the proxy at once, even while the daemon
+handshake replay (DES-016). Each unsent message keeps its original arrival
+time. stdin EOF still ends the proxy at once, even while the daemon
 is unreachable.
 
 ### Why
