@@ -119,22 +119,23 @@ func isOpen(c <-chan struct{}) bool {
 	}
 }
 
-// failFirstConn fails its first Write and records the rest.
+// failFirstConn accepts the first message but reports a write error.
 type failFirstConn struct {
 	*feedConn
 	failed atomic.Bool
 }
 
 func (c *failFirstConn) Write(ctx context.Context, typ websocket.MessageType, p []byte) error {
+	if err := c.feedConn.Write(ctx, typ, p); err != nil {
+		return err
+	}
 	if c.failed.CompareAndSwap(false, true) {
 		return errors.New("write failed")
 	}
-	return c.feedConn.Write(ctx, typ, p)
+	return nil
 }
 
-// TestRun_FailedWriteKeepsMessageAndPosition checks that a message whose write
-// failed goes first, exactly once, to the next connection.
-func TestRun_FailedWriteKeepsMessageAndPosition(t *testing.T) {
+func TestRun_UncertainWriteIsNotReplayed(t *testing.T) {
 	first := &failFirstConn{feedConn: newFeedConn()}
 	second := newFeedConn()
 	var dials atomic.Int32
@@ -154,23 +155,23 @@ func TestRun_FailedWriteKeepsMessageAndPosition(t *testing.T) {
 		o.send(t, l)
 	}
 
-	require.Eventually(t, func() bool { return len(second.messages()) == len(lines) },
+	require.Eventually(t, func() bool { return len(second.messages()) >= 2 },
 		5*time.Second, time.Millisecond)
-	assert.Equal(t, lines, second.messages())
-	assert.Empty(t, first.messages(), "the failed write must not count as sent")
+	assert.Equal(t, lines[1:], second.messages())
+	assert.Equal(t, lines[:1], first.messages())
+	assert.Contains(t, o.stdout.String(), `"id":1,"error":{"code":-32000,"message":"mcp-proxy: delivery uncertain; request not retried"}`)
+	assert.Contains(t, o.logs.String(), "delivery uncertain")
 }
 
-// TestRunConnection_FailedWriteKeepsArrivalTime checks that the requeued
-// message keeps the arrival time it had, so it still expires on its original
-// deadline and not one measured from the failure.
-func TestRunConnection_FailedWriteKeepsArrivalTime(t *testing.T) {
+func TestRunConnection_UncertainHeldWriteKeepsUnsentDeadline(t *testing.T) {
 	const timeout = time.Minute
 	arrived := time.Now().Add(-30 * time.Second)
 	m := stamped{data: []byte(`{"jsonrpc":"2.0","id":9,"method":"m"}`), at: arrived}
 	lines := make(chan stamped, 1)
-	lines <- m
 	stdout := &testutil.SafeBuffer{}
 	h := &held{timeout: timeout, stdout: stdout, logger: discardLogger()}
+	h.add(stamped{data: []byte(`{"method":"notification"}`), at: arrived})
+	h.add(m)
 
 	err := runConnection(context.Background(), &failFirstConn{feedConn: newFeedConn()}, lines,
 		make(chan error, 1), make(chan struct{}), stdout, h, Config{}, discardLogger(), &handshake{}, false)

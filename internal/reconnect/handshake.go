@@ -13,20 +13,20 @@ type handshake struct {
 }
 
 // sniff inspects a JSON-RPC line and caches it if it is part of the MCP handshake.
-// Only the top-level "method" and "id" fields are parsed.
-func (h *handshake) sniff(line []byte) {
+// It returns the request ID, or nil for a response or notification.
+func (h *handshake) sniff(line []byte) json.RawMessage {
 	var env struct {
 		Method string          `json:"method"`
 		ID     json.RawMessage `json:"id"`
 	}
 	if json.Unmarshal(line, &env) != nil {
-		return
+		return nil
 	}
 
 	switch env.Method {
 	case "initialize":
 		if len(env.ID) == 0 || string(env.ID) == "null" {
-			return // malformed — don't cache
+			return nil // malformed — don't cache
 		}
 		cp := make([]byte, len(line))
 		copy(cp, line)
@@ -37,6 +37,10 @@ func (h *handshake) sniff(line []byte) {
 		copy(cp, line)
 		h.initialized = cp
 	}
+	if env.Method == "" || string(env.ID) == "null" {
+		return nil
+	}
+	return env.ID
 }
 
 // cached reports whether at least the initialize request has been cached.

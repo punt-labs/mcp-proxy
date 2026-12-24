@@ -3,8 +3,8 @@
 // Unlike bridge.Run which ties stdin reading to a single connection lifetime,
 // reconnect decouples them: a single stdin goroutine feeds a channel for the
 // process lifetime, while per-connection goroutines consume from it. When a
-// connection drops, a new connection picks up from the channel without losing
-// messages.
+// connection drops, a new connection picks up unsent messages. A failed write
+// may have reached the daemon and is never retried as an application message.
 package reconnect
 
 import (
@@ -318,15 +318,20 @@ func runConnection(
 		replay bool
 	}
 	var pending atomic.Pointer[pendingInit]
+	var writing atomic.Pointer[json.RawMessage]
 	write := func(data []byte) error {
 		var next handshake
-		next.sniff(data)
+		id := next.sniff(data)
+		if id != nil {
+			writing.Store(&id)
+		}
 		if next.cached() {
 			pending.Store(&pendingInit{id: next.initID})
 		}
 		if err := conn.Write(connCtx, websocket.MessageText, data); err != nil {
 			return err
 		}
+		writing.Store(nil)
 		if next.cached() {
 			hs.initRequest, hs.initID, hs.initialized = next.initRequest, next.initID, nil
 		} else if next.initialized != nil {
@@ -382,13 +387,19 @@ func runConnection(
 			}
 			logger.Debug("daemon->stdout", "size", len(msg))
 
-			if init := pending.Load(); init != nil {
+			init, request := pending.Load(), writing.Load()
+			if init != nil || request != nil {
 				var env struct {
 					ID     json.RawMessage `json:"id"`
 					Result json.RawMessage `json:"result"`
 					Error  json.RawMessage `json:"error"`
+					Method string          `json:"method"`
 				}
-				if json.Unmarshal(msg, &env) == nil && bytes.Equal(env.ID, init.id) && pending.CompareAndSwap(init, nil) {
+				valid := json.Unmarshal(msg, &env) == nil
+				if valid && request != nil && env.Method == "" && bytes.Equal(env.ID, *request) {
+					writing.CompareAndSwap(request, nil)
+				}
+				if valid && init != nil && bytes.Equal(env.ID, init.id) && pending.CompareAndSwap(init, nil) {
 					hs.confirmed = len(env.Result) > 0 && env.Result[0] == '{' && env.Error == nil
 					if init.replay {
 						if hs.confirmed {
@@ -433,16 +444,32 @@ func runConnection(
 	}
 
 	// Writer: channel -> daemon. Runs in this goroutine.
+	failed := func(err error) error {
+		werr := writeFailure(connCtx, err)
+		connCancel(nil)
+		rerr := <-readerDone
+		logger.Warn("Daemon write failed; delivery uncertain; message not retried")
+		// The reader has stopped. Only answer a request if no reply raced
+		// the failed write, and never write again after a stdout failure.
+		var se *stdoutError
+		if id := writing.Load(); id != nil && ctx.Err() == nil && !errors.As(rerr, &se) {
+			if _, err := fmt.Fprintf(stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"mcp-proxy: delivery uncertain; request not retried"}}`+"\n", *id); err != nil {
+				return errors.Join(werr, rerr, &stdoutError{err: err})
+			}
+		}
+		return errors.Join(werr, rerr)
+	}
 	// First, send the messages held while no connection was up, in order.
 	for h.len() > 0 {
+		if connCtx.Err() != nil {
+			return errors.Join(context.Cause(connCtx), <-readerDone)
+		}
 		m := h.front()
+		h.pop()
 		logger.Debug("sending held message", "size", len(m.data))
 		if err := write(m.data); err != nil {
-			werr := writeFailure(connCtx, fmt.Errorf("writing held message to daemon: %w", err))
-			connCancel(nil)
-			return errors.Join(werr, <-readerDone)
+			return failed(fmt.Errorf("writing held message to daemon: %w", err))
 		}
-		h.pop()
 	}
 
 	for {
@@ -461,13 +488,13 @@ func runConnection(
 				rerr := <-readerDone
 				return &stdinClosedError{scan: scanResult(stdinDone), reader: rerr}
 			}
+			if connCtx.Err() != nil {
+				h.add(m) // No write attempted; safe to send on the next connection.
+				return errors.Join(context.Cause(connCtx), <-readerDone)
+			}
 			logger.Debug("stdin->daemon", "size", len(m.data))
 			if err := write(m.data); err != nil {
-				// Write failed — keep the message, with its arrival time, for retry.
-				h.requeue(m)
-				werr := writeFailure(connCtx, fmt.Errorf("writing to daemon: %w", err))
-				connCancel(nil)
-				return errors.Join(werr, <-readerDone)
+				return failed(fmt.Errorf("writing to daemon: %w", err))
 			}
 
 		case <-connCtx.Done():

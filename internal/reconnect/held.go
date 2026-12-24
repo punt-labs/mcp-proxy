@@ -47,12 +47,6 @@ func (h *held) pop() {
 	h.items = h.items[1:]
 }
 
-// requeue puts back at the front a message whose write failed. It keeps its
-// arrival time, so it ages with the rest.
-func (h *held) requeue(m stamped) {
-	h.items = append([]stamped{m}, h.items...)
-}
-
 // timer returns a channel that fires when the oldest held message expires,
 // and a function that stops it. With nothing held the channel is nil, which
 // never fires.
