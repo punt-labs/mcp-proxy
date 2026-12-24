@@ -439,13 +439,23 @@ func runConnection(
 	}
 	var pending atomic.Pointer[pendingInit]
 	var requests outstanding
-	var writing json.RawMessage
+	// Every return path has joined the reader. Replies that raced a failed
+	// write have already removed their IDs. Report the remaining calls once,
+	// including successful writes whose replies were lost with the socket.
 	defer func() {
 		var se *stdoutError
-		if ctx.Err() != nil || errors.As(result, &se) || websocket.CloseStatus(result) != websocket.StatusPolicyViolation {
+		var sc *stdinClosedError
+		if errors.As(result, &se) || errors.As(result, &sc) {
 			return
 		}
 		for key := range requests.ids {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stdinClosed:
+				return
+			default:
+			}
 			if err := requests.report(stdout, key); err != nil {
 				result = errors.Join(result, err)
 				return
@@ -472,13 +482,8 @@ func runConnection(
 				}
 				return nil
 			}
-			writing = id
 		}
-		if err := conn.Write(connCtx, websocket.MessageText, data); err != nil {
-			return err
-		}
-		writing = nil
-		return nil
+		return conn.Write(connCtx, websocket.MessageText, data)
 	}
 
 	// Ping goroutine: periodic liveness check.
@@ -665,11 +670,6 @@ func runConnection(
 			return errors.Join(werr, rerr)
 		}
 		logger.Warn("Daemon write failed; delivery uncertain; message not retried")
-		// The reader has stopped. Only answer a request if no reply raced
-		// the failed write, and never write again after a stdout failure.
-		if writing != nil && ctx.Err() == nil && !errors.As(rerr, &se) {
-			return errors.Join(werr, rerr, requests.report(stdout, requestKey(writing)))
-		}
 		return errors.Join(werr, rerr)
 	}
 	// First, send the messages held while no connection was up, in order.

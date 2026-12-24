@@ -83,7 +83,7 @@ func (o *outstanding) answered(id json.RawMessage) {
 	delete(o.ids, key)
 }
 
-// report runs after the reader has stopped. A policy close can leave several
+// report runs after the reader has stopped. A disconnect can leave several
 // successfully written requests unanswered. None can safely be sent again.
 func (o *outstanding) report(stdout io.Writer, key string) error {
 	id, ok := o.ids[key]

@@ -109,6 +109,7 @@ func TestBasicRequestResponse(t *testing.T) {
 func TestReconnect(t *testing.T) {
 	d := testutil.NewMockDaemon()
 	defer d.Close()
+	d.Handler = mcpHandler(func() string { return "1.0" })
 
 	stdinR, stdinW := io.Pipe()
 	stdout := &testutil.SafeBuffer{}
@@ -139,8 +140,8 @@ func TestReconnect(t *testing.T) {
 
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 	require.Len(t, lines, 2)
-	assert.JSONEq(t, `{"jsonrpc":"2.0","method":"ping","id":1}`, lines[0])
-	assert.JSONEq(t, `{"jsonrpc":"2.0","method":"ping","id":2}`, lines[1])
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"result":{"jsonrpc":"2.0","method":"ping","id":1}}`, lines[0])
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":2,"result":{"jsonrpc":"2.0","method":"ping","id":2}}`, lines[1])
 
 	stdinW.Close()
 	err := <-done
@@ -150,6 +151,7 @@ func TestReconnect(t *testing.T) {
 func TestMultipleReconnects(t *testing.T) {
 	d := testutil.NewMockDaemon()
 	defer d.Close()
+	d.Handler = mcpHandler(func() string { return "1.0" })
 
 	stdinR, stdinW := io.Pipe()
 	stdout := &testutil.SafeBuffer{}
@@ -271,6 +273,7 @@ func TestContextCancellation(t *testing.T) {
 func TestMessagePreservation(t *testing.T) {
 	d := testutil.NewMockDaemon()
 	defer d.Close()
+	d.Handler = mcpHandler(func() string { return "1.0" })
 
 	stdinR, stdinW := io.Pipe()
 	stdout := &testutil.SafeBuffer{}
@@ -311,6 +314,7 @@ func TestMessagePreservation(t *testing.T) {
 func TestPingTimeout_TriggersReconnect(t *testing.T) {
 	d := testutil.NewMockDaemon()
 	defer d.Close()
+	d.Handler = mcpHandler(func() string { return "1.0" })
 
 	stdinR, stdinW := io.Pipe()
 	stdout := &testutil.SafeBuffer{}
@@ -374,7 +378,8 @@ func TestPingTimeout_TriggersReconnect(t *testing.T) {
 }
 
 // mcpHandler returns a MockDaemon handler that responds to MCP lifecycle
-// messages and echoes everything else. version is embedded in the
+// messages and echoes other requests in JSON-RPC results. A bare echo with
+// a method would be a server request, not a reply. version is embedded in the
 // initialize response's serverInfo.
 func mcpHandler(version func() string) func([]byte) []byte {
 	return func(msg []byte) []byte {
@@ -397,7 +402,10 @@ func mcpHandler(version func() string) func([]byte) []byte {
 		case "notifications/initialized":
 			return nil // notification — no response
 		default:
-			return msg // echo
+			if len(env.ID) == 0 || env.Method == "" {
+				return nil
+			}
+			return fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":%s}`, env.ID, msg)
 		}
 	}
 }
@@ -514,6 +522,7 @@ func TestReconnect_SwallowsReplayedResponse(t *testing.T) {
 func TestReconnect_NoHandshakeCached(t *testing.T) {
 	d := testutil.NewMockDaemon()
 	defer d.Close()
+	d.Handler = mcpHandler(func() string { return "1.0" })
 
 	stdinR, stdinW := io.Pipe()
 	stdout := &testutil.SafeBuffer{}

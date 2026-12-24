@@ -164,6 +164,70 @@ func TestProxy_E2E_DroppedUpgradesBackOff(t *testing.T) {
 	assert.Empty(t, attempts)
 }
 
+func TestProxy_E2E_OrdinaryDropAnswersOutstandingWithoutReplay(t *testing.T) {
+	bin := binaryPath(t)
+	const (
+		answered  = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+		reply     = `{"jsonrpc":"2.0","id":1,"result":{}}`
+		call      = `{"jsonrpc":"2.0","id":"call","method":"tools/call"}`
+		other     = `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`
+		notice    = `{"jsonrpc":"2.0","method":"notifications/test"}`
+		after     = `{"jsonrpc":"2.0","id":3,"method":"ping"}`
+		recovered = `{"jsonrpc":"2.0","id":3,"result":{}}`
+	)
+	initial := []string{answered, call, notice, other}
+	d := testutil.NewMockDaemon()
+	defer d.Close()
+	d.Handler = func([]byte) []byte { return []byte(recovered) }
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) > 1 {
+			d.Server.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		// Drop the socket without a close frame only after the daemon has
+		// received every write. One call has a reply; two do not.
+		defer c.CloseNow()
+		for _, want := range initial {
+			_, msg, err := c.Read(r.Context())
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.Equal(t, want, string(msg))
+		}
+		assert.NoError(t, c.Write(r.Context(), websocket.MessageText, []byte(reply)))
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := runtimeCommand(t, ctx, bin, "ws"+strings.TrimPrefix(server.URL, "http")+"/mcp")
+	cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=")
+	out := &testutil.SafeBuffer{}
+	cmd.Stdout = out
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() { _ = input.Close(); _ = cmd.Wait() }()
+	for _, line := range initial {
+		_, err = fmt.Fprintln(input, line)
+		require.NoError(t, err)
+	}
+	require.Eventually(t, func() bool { return d.ConnCount() == 1 }, 4*time.Second, 10*time.Millisecond)
+	_, err = fmt.Fprintln(input, after)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return strings.Contains(out.String(), recovered) }, 2*time.Second, 10*time.Millisecond)
+	assert.Equal(t, [][]byte{[]byte(after)}, d.Received())
+	assert.ElementsMatch(t, []string{
+		reply, recovered,
+		`{"jsonrpc":"2.0","id":"call","error":{"code":-32000,"message":"mcp-proxy: delivery uncertain; request not retried"}}`,
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"mcp-proxy: delivery uncertain; request not retried"}}`,
+	}, strings.Split(strings.TrimSpace(out.String()), "\n"))
+}
+
 func TestProxy_E2E_PolicyCloseAnswersOutstandingRequests(t *testing.T) {
 	bin := binaryPath(t)
 	var attempts atomic.Int32
