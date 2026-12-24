@@ -201,6 +201,7 @@ func TestProxy_E2E_AuthorizationDeniedSuspendsReconnect(t *testing.T) {
 			assert.EqualValues(t, 1, attempts.Load())
 			assert.NotContains(t, diagnostics.String()+out.String(), "private-marker")
 			assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+			assert.Contains(t, diagnostics.String(), "restart")
 			assert.Contains(t, out.String(), `"id":1,"error"`)
 			assert.Contains(t, out.String(), "authorization")
 		})

@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -23,10 +24,10 @@ type Local struct {
 	spec  RunDirectory
 }
 
-// SameCredential compares private tokens without exposing either to callers.
+// CredentialID lets the proxy remember denied tokens without retaining them.
 // A port change alone does not authorize reuse of a refused token.
-func (b Local) SameCredential(other Local) bool {
-	return b.token == other.token
+func (b Local) CredentialID() [sha256.Size]byte {
+	return sha256.Sum256([]byte(b.token))
 }
 
 // RunDirectory describes a loopback-only mutual proof exchange.

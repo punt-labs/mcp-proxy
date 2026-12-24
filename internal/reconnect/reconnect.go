@@ -215,17 +215,21 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 	connNum := 0
 	activeDial := dial
 	suspend := func() {
-		if !h.suspended {
-			logger.Warn("Daemon authorization denied; action required", "backoff", nextBackoff(attempt))
-			if cfg.Stderr != nil {
-				_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; action required: refresh credentials; connection suspended")
-			}
-		}
-		h.suspended = true
 		activeDial = nil
 		if cfg.OnDenied != nil {
 			activeDial = cfg.OnDenied()
 		}
+		if !h.suspended {
+			logger.Warn("Daemon authorization denied; action required", "backoff", nextBackoff(attempt))
+			if cfg.Stderr != nil {
+				action := "rotate the credential file to resume"
+				if activeDial == nil {
+					action = "update credentials and restart this proxy; no reloadable credential source"
+				}
+				_, _ = fmt.Fprintln(cfg.Stderr, "mcp-proxy: authorization denied; connection suspended; action required:", action)
+			}
+		}
+		h.suspended = true
 		attempt = min(attempt+1, len(backoffSteps))
 	}
 
