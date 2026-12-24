@@ -6,13 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/punt-labs/mcp-proxy/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,6 +126,39 @@ func TestProxy_E2E_NoArgs(t *testing.T) {
 	err := cmd.Run()
 	assert.Error(t, err)
 	assert.Contains(t, stderr.String(), "Usage:")
+}
+
+func TestProxy_E2E_AuthorizationDeniedStopsReconnect(t *testing.T) {
+	bin := binaryPath(t)
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusSwitchingProtocols} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				if status != http.StatusSwitchingProtocols {
+					w.WriteHeader(status)
+					return
+				}
+				c, err := websocket.Accept(w, r, nil)
+				if assert.NoError(t, err) {
+					_ = c.Close(websocket.StatusPolicyViolation, "private-marker")
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			cmd := runtimeCommand(t, ctx, bin, "ws"+strings.TrimPrefix(server.URL, "http"))
+			input, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			defer input.Close()
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			assert.NoError(t, ctx.Err())
+			assert.EqualValues(t, 1, attempts.Load())
+			assert.NotContains(t, string(out), "private-marker")
+			assert.NotEmpty(t, out)
+		})
+	}
 }
 
 func TestProxy_E2E_ConnectionRefused_Reconnects(t *testing.T) {

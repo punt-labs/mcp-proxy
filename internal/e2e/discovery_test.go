@@ -32,6 +32,28 @@ health_path="/ready"
 hooks="disabled"
 `
 
+func TestDiscoveryAuthorizationDeniedStopsReconnect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	cmd := profileCmd(t, "/mcp", localProfile+mapped)
+	dir := filepath.Join(cmd.Dir, ".sample/state")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "listener"), []byte(u.Port()), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "secret"), []byte(fixtureToken), 0o600))
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	defer input.Close()
+	timer := time.AfterFunc(2*time.Second, func() { _ = input.Close() })
+	defer timer.Stop()
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "403")
+}
+
 func TestProfileDiscovery(t *testing.T) {
 	d := testutil.NewMockDaemon()
 	defer d.Close()

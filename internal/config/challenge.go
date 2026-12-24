@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/punt-labs/mcp-proxy/internal/transport"
 )
 
 var (
@@ -114,6 +116,9 @@ func (b Local) authPost(ctx context.Context, action string, fields map[string]st
 		return nil, fmt.Errorf("posting auth request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, &transport.AuthorizationError{Err: fmt.Errorf("auth request: HTTP status %d", resp.StatusCode)}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("auth request: HTTP status %d", resp.StatusCode)
 	}

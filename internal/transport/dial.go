@@ -76,9 +76,11 @@ func (e *InvalidURLError) Unwrap() error {
 	return e.Err
 }
 
-type authorizationError struct{ error }
+// AuthorizationError marks an explicit denial that ends automatic dialing.
+type AuthorizationError struct{ Err error }
 
-func (e *authorizationError) Unwrap() error { return e.error }
+func (e *AuthorizationError) Error() string { return e.Err.Error() }
+func (e *AuthorizationError) Unwrap() error { return e.Err }
 
 // FailureReason classifies errors without logging addresses, URLs or peer text.
 func FailureReason(err error) string {
@@ -86,7 +88,7 @@ func FailureReason(err error) string {
 	var timeout *TimeoutError
 	var invalid *InvalidURLError
 	var ca *CACertError
-	var auth *authorizationError
+	var auth *AuthorizationError
 	var classified interface{ FailureReason() string }
 	switch {
 	case errors.As(err, &classified):
@@ -238,7 +240,7 @@ func dial(ctx context.Context, rawURL string, id session.Identity, subprotocols 
 		addr := u.Host
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			logger.Debug("Daemon rejected WebSocket authorization", "status", resp.StatusCode)
-			return nil, &authorizationError{fmt.Errorf("dialing %s: %w", addr, err)}
+			return nil, &AuthorizationError{Err: fmt.Errorf("dialing %s: %w", addr, err)}
 		}
 
 		var netErr *net.OpError

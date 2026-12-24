@@ -237,6 +237,11 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			if errors.Is(err, errStdinClosed) {
 				return stdinGone()
 			}
+			var denied *transport.AuthorizationError
+			if errors.As(err, &denied) {
+				logger.Warn("Daemon authorization rejected; reconnect stopped")
+				return err
+			}
 			logger.Warn("Daemon connection failed; retrying", "reason", transport.FailureReason(err), "backoff", nextBackoff(attempt))
 			attempt = min(attempt+1, len(backoffSteps))
 			continue
@@ -279,6 +284,10 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			return err
 		}
 
+		if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
+			// Do not surface the peer-controlled close reason on stderr.
+			return &transport.AuthorizationError{Err: errors.New("daemon closed connection for policy violation (1008)")}
+		}
 		if hs.confirmed {
 			attempt = 0
 		}
