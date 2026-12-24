@@ -32,6 +32,32 @@ func TestRun_NoProbeOfUnverifiedPeer(t *testing.T) {
 	})
 }
 
+func TestRun_RotatedDenialsDoNotCompoundProbeDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
+		defer cancel()
+		stdin, writer := io.Pipe()
+		defer writer.Close()
+		start := time.Now()
+		var attempts []int64
+		dial := func(context.Context) (Conn, error) {
+			attempts = append(attempts, time.Since(start).Milliseconds())
+			return nil, &transport.AuthorizationError{Err: errors.New("denied")}
+		}
+		cfg := Config{OnDenied: func() DialFunc {
+			return func(ctx context.Context) (Conn, error) {
+				if len(attempts) < 3 {
+					return dial(ctx)
+				}
+				return nil, errors.New("unchanged")
+			}
+		}}
+		err := RunWithConfig(ctx, stdin, io.Discard, dial, cfg, discardLogger())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, []int64{0, 250, 750, 5750, 15750}, attempts)
+	})
+}
+
 func TestRun_RetryAfterBlocksEarlyRotation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 131*time.Second)

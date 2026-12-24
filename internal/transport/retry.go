@@ -31,9 +31,10 @@ func WithRetryAfter(err error, header string) error {
 		return err
 	}
 	seconds, parseErr := strconv.ParseUint(value, 10, 64)
-	delay := time.Duration(math.MaxInt64)
-	if parseErr == nil && seconds <= uint64(math.MaxInt64/int64(time.Second)) {
-		delay = time.Duration(seconds) * time.Second
+	if parseErr != nil || seconds > uint64(math.MaxInt64/int64(time.Second)) {
+		// An unrepresentable hint must not stall recovery indefinitely.
+		return err
 	}
+	delay := time.Duration(seconds) * time.Second
 	return &RetryAfterError{Err: err, NotBefore: time.Now().Add(delay)}
 }

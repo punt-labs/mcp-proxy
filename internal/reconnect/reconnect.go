@@ -220,13 +220,17 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		nextProbe = time.Now().Add(probeDelay)
 	}
 	var lastReason string
-	suspend := func(mismatch bool) {
+	suspend := func(mismatch, probe bool) {
 		rotated = nil
 		if cfg.OnDenied != nil {
 			rotated = cfg.OnDenied()
 		}
-		if !h.suspended || h.peerMismatch != mismatch {
+		// A newly rotated credential starts its own slow schedule. Local
+		// rechecks and replacement attempts do not compound the delay.
+		if !probe || !h.suspended {
 			probeDelay = 0
+		}
+		if !h.suspended || h.peerMismatch != mismatch {
 			attempt = 0
 			if cfg.Stderr != nil {
 				if mismatch {
@@ -316,7 +320,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 			var denied *transport.AuthorizationError
 			mismatch := errors.Is(err, transport.ErrPeerMismatch)
 			if mismatch || errors.As(err, &denied) {
-				suspend(mismatch)
+				suspend(mismatch, probe)
 				continue
 			}
 			if h.suspended {
@@ -374,7 +378,7 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		}
 
 		if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
-			suspend(false)
+			suspend(false, probe)
 			continue
 		}
 		if h.suspended && probe {
