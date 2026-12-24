@@ -6,6 +6,7 @@ import "encoding/json"
 // Daemons that open a fresh ServerSession per WebSocket connection require an
 // initialize/notifications/initialized exchange before accepting tool calls.
 type handshake struct {
+	answeredID  json.RawMessage // initialize response already forwarded to the client
 	confirmed   bool            // current connection received a successful initialize result
 	initRequest []byte          // verbatim "initialize" request from client
 	initID      json.RawMessage // the "id" field from the initialize request

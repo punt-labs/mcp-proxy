@@ -1,6 +1,7 @@
 package reconnect
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"testing"
@@ -52,24 +53,28 @@ func TestRun_ResetOnlyAfterInitializeResult(t *testing.T) {
 			return c, nil
 		}
 		done := make(chan error, 1)
-		go func() { done <- Run(ctx, stdin, io.Discard, dial, discardLogger()) }()
+		var stdout bytes.Buffer
+		go func() { done <- Run(ctx, stdin, &stdout, dial, discardLogger()) }()
 		_, err := io.WriteString(writer, `{"jsonrpc":"2.0","method":"initialize","id":1}`+"\n")
 		require.NoError(t, err)
 		synctest.Wait()
 		for _, step := range []struct {
 			response string
 			wait     time.Duration
+			drop     bool
 		}{
-			{"", 250 * time.Millisecond},
-			{`{"id":1,"error":{"code":-32603}}`, 500 * time.Millisecond},
-			{`{"id":2,"result":{}}`, time.Second},
-			{`{"id":1,"result":{}}`, 250 * time.Millisecond},
+			{"", 250 * time.Millisecond, true},
+			{`{"id":1,"error":{"code":-32603}}`, 500 * time.Millisecond, false},
+			{`{"id":2,"result":{}}`, time.Second, true},
+			{`{"id":1,"result":{}}`, 250 * time.Millisecond, true},
 		} {
 			if step.response != "" {
 				c.in <- []byte(step.response)
 				synctest.Wait()
 			}
-			close(c.fail)
+			if step.drop {
+				close(c.fail)
+			}
 			time.Sleep(step.wait)
 			synctest.Wait()
 			require.Equal(t, time.Since(start).Milliseconds(), times[len(times)-1])
@@ -77,5 +82,6 @@ func TestRun_ResetOnlyAfterInitializeResult(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
 		assert.Equal(t, []int64{0, 250, 750, 1750, 2000}, times)
+		assert.Equal(t, "{\"id\":2,\"result\":{}}\n{\"id\":1,\"result\":{}}\n", stdout.String())
 	})
 }

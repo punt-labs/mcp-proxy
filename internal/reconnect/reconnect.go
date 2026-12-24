@@ -323,8 +323,9 @@ func runConnection(
 	// Only the reader sets confirmed; RunWithConfig checks it after readerDone.
 	hs.confirmed = false
 	type pendingInit struct {
-		id     json.RawMessage
-		replay bool
+		id       json.RawMessage
+		replay   bool
+		suppress bool
 	}
 	var pending atomic.Pointer[pendingInit]
 	var writing atomic.Pointer[json.RawMessage]
@@ -408,16 +409,20 @@ func runConnection(
 				if valid && request != nil && env.Method == "" && bytes.Equal(env.ID, *request) {
 					writing.CompareAndSwap(request, nil)
 				}
-				if valid && init != nil && bytes.Equal(env.ID, init.id) && pending.CompareAndSwap(init, nil) {
+				if valid && env.Method == "" && init != nil && bytes.Equal(env.ID, init.id) && pending.CompareAndSwap(init, nil) {
 					hs.confirmed = len(env.Result) > 0 && env.Result[0] == '{' && env.Error == nil
 					if init.replay {
-						if hs.confirmed {
-							logger.Info("Handshake replay finished", "outcome", "success")
-						} else {
+						if !hs.confirmed {
 							logger.Warn("Handshake replay finished", "outcome", "failure")
+							readerDone <- errors.New("daemon rejected replayed initialize")
+							return
 						}
-						continue
+						logger.Info("Handshake replay finished", "outcome", "success")
+						if init.suppress {
+							continue
+						}
 					}
+					hs.answeredID = init.id
 				}
 			}
 
@@ -435,7 +440,9 @@ func runConnection(
 	// process inbound messages sequentially: initialize is fully handled
 	// before notifications/initialized is read from the WebSocket buffer.
 	if isReconnect && hs.cached() {
-		pending.Store(&pendingInit{id: hs.initID, replay: true})
+		// A drop before the first response leaves the client awaiting it.
+		pending.Store(&pendingInit{id: hs.initID, replay: true,
+			suppress: hs.initialized != nil || bytes.Equal(hs.answeredID, hs.initID)})
 		if err := conn.Write(connCtx, websocket.MessageText, hs.initRequest); err != nil {
 			werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialize: %w", err))
 			connCancel(nil)
