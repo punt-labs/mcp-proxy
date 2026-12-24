@@ -325,7 +325,7 @@ daemon → conn → [reader goroutine] → stdout
 
 **Per-connection**: writer reads from channel, writes to conn. Reader reads from conn, writes to stdout. Either can trigger reconnect.
 
-**Message preservation**: the proxy holds lines until their first write attempt. A write error leaves delivery uncertain. Once the reader stops, the proxy reports the error to the client for any such request without a reply. Only MCP lifecycle frames are replayed (DES-016).
+**Message preservation**: the proxy holds lines until their first write attempt. A failed write or a lost connection before a reply leaves delivery uncertain. After the reader stops, the proxy reports each unanswered application request once to the active client. Only MCP lifecycle frames are replayed (DES-016).
 
 ### Key Coordination Detail
 
@@ -1014,8 +1014,8 @@ specific failure and leaves the proxy ready for the next call.
   a second or two; failing calls in that window turns a short blip into
   errors.
 
-Messages already sent and unanswered when the daemon disconnects are not
-covered here (PL-344).
+The waiting deadline covers unsent messages. For calls already sent and
+unanswered on disconnect (PL-344), see DES-009, Message preservation.
 
 ## DES-022: Session and Run Come From Claude Code's Variables
 

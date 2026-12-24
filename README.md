@@ -427,7 +427,7 @@ During a suspension, a previously denied credential waits for the scheduled acce
 
 **Endpoint identity.** Changing a profile URL, CA path or routing header could send credentials or queued traffic to a different service. Reload rejects those changes. An invalid daemon proof can mean an unrelated process owns a stale local port. The proxy waits for a changed private listener port or token and requires a fresh proof before binding or upgrading. A timer alone cannot override an identity mismatch.
 
-**Uncertain delivery.** The proxy forwards unsent messages in order. If a write fails, the daemon may already have received the message. The proxy logs the failure and skips that message on reconnect. An unanswered request from a failed write or a WebSocket policy close gets JSON-RPC error `-32000`, `mcp-proxy: delivery uncertain; request not retried`. Check the outcome before submitting it again.
+**Uncertain delivery.** If a WebSocket write fails or the connection drops before a reply arrives, the daemon may already have acted on the request. The proxy answers each outstanding application request once with JSON-RPC error `-32000`, `mcp-proxy: delivery uncertain; request not retried`. It never replays those requests. Check the outcome before submitting one again. Messages still awaiting their first write keep their order and deadlines.
 
 The proxy tracks up to 4,096 unanswered application requests per WebSocket connection, with a combined limit of 4 MiB of encoded request IDs. Excess requests receive error `-32000` before sending. Replies free capacity. The connection stays open.
 
