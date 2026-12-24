@@ -95,6 +95,7 @@ func TestRun_HeldMessagesFollowHandshakeReplay(t *testing.T) {
 	// registered its ID to swallow before the answer can be read.
 	require.Eventually(t, func() bool { return len(conn2.messages()) >= 1 },
 		5*time.Second, time.Millisecond)
+	assert.NotContains(t, conn2.messages(), held1, "requests must wait for replay confirmation")
 	// The replayed initialize's answer, then a marker that follows it.
 	conn2.in <- []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)
 	conn2.in <- []byte(sentinel)
@@ -161,6 +162,30 @@ func TestRun_UncertainWriteIsNotReplayed(t *testing.T) {
 	assert.Equal(t, lines[:1], first.messages())
 	assert.Contains(t, o.stdout.String(), `"id":1,"error":{"code":-32000,"message":"mcp-proxy: delivery uncertain; request not retried"}`)
 	assert.Contains(t, o.logs.String(), "delivery uncertain")
+}
+
+func TestRunConnection_FailedLifecycleWritePreservesHandshake(t *testing.T) {
+	const init = `{"jsonrpc":"2.0","method":"initialize","id":1}`
+	const ready = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	for _, line := range []string{init, ready} {
+		t.Run(line, func(t *testing.T) {
+			hs := &handshake{}
+			if line == ready {
+				hs.sniff([]byte(init))
+			}
+			lines := make(chan stamped, 1)
+			lines <- stamped{data: []byte(line), at: time.Now()}
+			stdout := &testutil.SafeBuffer{}
+			err := runConnection(t.Context(), &failFirstConn{feedConn: newFeedConn()}, lines,
+				make(chan error), make(chan struct{}), stdout, newHeld(stdout), Config{}, discardLogger(), hs, false)
+			require.Error(t, err)
+			assert.Equal(t, init, string(hs.initRequest))
+			if line == ready {
+				assert.Equal(t, ready, string(hs.initialized))
+			}
+			assert.Empty(t, stdout.String())
+		})
+	}
 }
 
 func TestRunConnection_UncertainHeldWriteKeepsUnsentDeadline(t *testing.T) {

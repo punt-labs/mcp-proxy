@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -154,8 +155,21 @@ func Run(ctx context.Context, stdin io.Reader, stdout io.Writer, dial DialFunc, 
 	return RunWithConfig(ctx, stdin, stdout, dial, Config{}, logger)
 }
 
+// During handshake replay, timeout replies and daemon messages can overlap.
+type serialWriter struct {
+	mu  sync.Mutex
+	out io.Writer
+}
+
+func (w *serialWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(p)
+}
+
 // RunWithConfig is like Run but accepts explicit configuration.
 func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial DialFunc, cfg Config, logger *slog.Logger) error {
+	stdout = &serialWriter{out: stdout}
 	lines := make(chan stamped, 64)
 
 	// Stdin goroutine: lives for the process lifetime.
@@ -319,6 +333,7 @@ func runConnection(
 	defer connCancel(nil)
 
 	readerDone := make(chan error, 1)
+	replayReady := make(chan struct{})
 	// Register the ID before Write: the daemon can respond before Write returns.
 	// Only the reader sets confirmed; RunWithConfig checks it after readerDone.
 	hs.confirmed = false
@@ -329,24 +344,25 @@ func runConnection(
 	}
 	var pending atomic.Pointer[pendingInit]
 	var writing atomic.Pointer[json.RawMessage]
+	var lifecycle bool
 	write := func(data []byte) error {
 		var next handshake
 		id := next.sniff(data)
-		if id != nil {
-			writing.Store(&id)
-		}
+		// Lifecycle frames establish a fresh session. Cache them even if the
+		// old socket fails mid-write; application messages never enter hs.
+		lifecycle = next.cached() || next.initialized != nil
 		if next.cached() {
 			pending.Store(&pendingInit{id: next.initID})
+			hs.initRequest, hs.initID, hs.initialized = next.initRequest, next.initID, nil
+		} else if next.initialized != nil {
+			hs.initialized = next.initialized
+		} else if id != nil {
+			writing.Store(&id)
 		}
 		if err := conn.Write(connCtx, websocket.MessageText, data); err != nil {
 			return err
 		}
 		writing.Store(nil)
-		if next.cached() {
-			hs.initRequest, hs.initID, hs.initialized = next.initRequest, next.initID, nil
-		} else if next.initialized != nil {
-			hs.initialized = next.initialized
-		}
 		return nil
 	}
 
@@ -379,7 +395,6 @@ func runConnection(
 	}
 
 	// Reader goroutine: daemon -> stdout.
-	// Only this goroutine writes to stdout — no mutex needed.
 	go func() {
 		defer connCancel(nil) // signal writer to stop on disconnect
 		for {
@@ -417,7 +432,7 @@ func runConnection(
 							readerDone <- errors.New("daemon rejected replayed initialize")
 							return
 						}
-						logger.Info("Handshake replay finished", "outcome", "success")
+						close(replayReady)
 						if init.suppress {
 							continue
 						}
@@ -441,22 +456,43 @@ func runConnection(
 	// before notifications/initialized is read from the WebSocket buffer.
 	if isReconnect && hs.cached() {
 		// A drop before the first response leaves the client awaiting it.
-		pending.Store(&pendingInit{id: hs.initID, replay: true,
-			suppress: hs.initialized != nil || bytes.Equal(hs.answeredID, hs.initID)})
+		pending.Store(&pendingInit{
+			id: hs.initID, replay: true,
+			suppress: hs.initialized != nil || bytes.Equal(hs.answeredID, hs.initID),
+		})
 		if err := conn.Write(connCtx, websocket.MessageText, hs.initRequest); err != nil {
 			werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialize: %w", err))
 			connCancel(nil)
-			logger.Info("Handshake replay finished", "outcome", "failure")
-			return errors.Join(werr, <-readerDone)
+			logger.Warn("Handshake replay finished", "outcome", "failure")
+			rerr := <-readerDone
+			hs.confirmed = false
+			return errors.Join(werr, rerr)
 		}
 		if hs.initialized != nil {
 			if err := conn.Write(connCtx, websocket.MessageText, hs.initialized); err != nil {
 				werr := writeFailure(connCtx, fmt.Errorf("writing replayed initialized: %w", err))
 				connCancel(nil)
-				logger.Info("Handshake replay finished", "outcome", "failure")
-				return errors.Join(werr, <-readerDone)
+				logger.Warn("Handshake replay finished", "outcome", "failure")
+				rerr := <-readerDone
+				hs.confirmed = false
+				return errors.Join(werr, rerr)
 			}
 		}
+		// Do not expose application messages to a session that may reject
+		// initialization. Keep reading stdin and enforcing original deadlines.
+		waitCtx, stop := context.WithTimeout(connCtx, cfg.requestTimeout())
+		err := hold(waitCtx, h, lines, stdinClosed, replayReady)
+		stop()
+		if err != nil {
+			cause := context.Cause(connCtx)
+			connCancel(nil)
+			rerr := <-readerDone
+			if errors.Is(err, errStdinClosed) {
+				return &stdinClosedError{scan: scanResult(stdinDone), reader: rerr}
+			}
+			return errors.Join(fmt.Errorf("waiting for replayed initialize: %w", err), cause, rerr)
+		}
+		logger.Info("Handshake replay finished", "outcome", "success")
 	}
 
 	// Writer: channel -> daemon. Runs in this goroutine.
@@ -464,6 +500,11 @@ func runConnection(
 		werr := writeFailure(connCtx, err)
 		connCancel(nil)
 		rerr := <-readerDone
+		if lifecycle {
+			hs.confirmed = false
+			logger.Warn("Lifecycle write failed; restoring session on reconnect")
+			return errors.Join(werr, rerr)
+		}
 		logger.Warn("Daemon write failed; delivery uncertain; message not retried")
 		// The reader has stopped. Only answer a request if no reply raced
 		// the failed write, and never write again after a stdout failure.

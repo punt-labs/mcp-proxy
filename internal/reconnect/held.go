@@ -60,8 +60,8 @@ func (h *held) timer() (<-chan time.Time, func()) {
 
 // expire removes every message held past its deadline. It answers each
 // request with a JSON-RPC error on stdout and logs the count of dropped
-// notifications, never their content. Only call it while no connection is
-// up: the connection's reader goroutine is the other writer of stdout.
+// notifications, never their content. During replay, serialWriter protects
+// stdout from concurrent writes by the connection reader.
 func (h *held) expire(now time.Time) error {
 	var notifications, responses, unparseable int
 	// Log on every path: a failed stdout write must not hide the drops that

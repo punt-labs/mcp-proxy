@@ -49,9 +49,10 @@ func TestObservability_E2E(t *testing.T) {
 
 	d := testutil.NewMockDaemon()
 	defer d.Close()
+	const initResult = `{"jsonrpc":"2.0","id":"synthetic-id-marker","result":{}}`
 	d.Handler = func(msg []byte) []byte {
 		if strings.Contains(string(msg), `"method":"initialize"`) {
-			return []byte(`{"jsonrpc":"2.0","id":"synthetic-id-marker","result":{}}`)
+			return []byte(initResult)
 		}
 		if strings.Contains(string(msg), "hook/") {
 			return []byte(`{"jsonrpc":"2.0","id":1,"result":{"decision":"allow"}}`)
@@ -85,7 +86,7 @@ func TestObservability_E2E(t *testing.T) {
 	require.True(t, waitForLines(stdout, 2, 5*time.Second), "reconnected ping response not forwarded")
 	require.NoError(t, stdin.Close())
 	require.NoError(t, proxy.Wait())
-	assert.Equal(t, init+"\n"+ping+"\n", stdout.String())
+	assert.Equal(t, initResult+"\n"+ping+"\n", stdout.String())
 
 	hook := exec.CommandContext(t.Context(), bin, appendSecrets(d.BaseURL()), "--hook", "synthetic-hook-marker")
 	hook.Env = env
