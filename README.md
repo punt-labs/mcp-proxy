@@ -421,7 +421,9 @@ Claude Code ◄──────────────► mcp-proxy ◄──
 
 The proxy rechecks access after 5, 10, 20, 40 and then 60 seconds between attempts, continuing at 60 seconds until access returns or you cancel. A server `Retry-After` can extend the wait, including after rotation. A server-side grant can restore access with the same credential. Checks use the configured authorization exchange and WebSocket upgrade without prompting or sending a tool call. The proxy requires a WebSocket pong and any cached MCP initialization result before releasing queued messages. It reports recovery on stderr.
 
-The proxy also checks local credentials on the faster reconnect schedule. Rotate the private run-directory token or the existing `Authorization` header in a named unversioned profile. A positional URL override disables profile credential reload. Changing `MCP_PROXY_TOKEN` in the parent shell requires restarting the proxy to inherit the new value.
+The proxy also checks local credentials on the faster reconnect schedule. Rotate the private run-directory token or the existing `Authorization` header in a named unversioned profile. A positional URL override disables profile credential reload. If the effective token comes from `MCP_PROXY_TOKEN`, the denial notice explains when to restart: only a new process can inherit a changed environment value. Restoring server access with the same token needs no restart.
+
+During a suspension, a previously denied credential waits for the scheduled access check, even if another credential was tried in between. The proxy tracks up to 64 denied credential fingerprints in memory. At that limit it uses scheduled probes for all credentials until recovery clears the history. The history contains no raw tokens.
 
 **Endpoint identity.** Changing a profile URL, CA path or routing header could send credentials or queued traffic to a different service. Reload rejects those changes. An invalid daemon proof can mean an unrelated process owns a stale local port. The proxy waits for a changed private listener port or token and requires a fresh proof before binding or upgrading. A timer alone cannot override an identity mismatch.
 

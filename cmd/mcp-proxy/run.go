@@ -75,6 +75,11 @@ func runProxy(credentials *proxyCredentials, id session.Identity, caCert string,
 	logger.Debug("config", "ping_interval", cfg.PingInterval, "pong_timeout", cfg.PongTimeout, "request_timeout", cfg.RequestTimeout)
 
 	connect := func(ctx context.Context) (reconnect.Conn, error) { return dial(ctx, false) }
+	if credentials.profile.Auth == "challenge-response" {
+		// prepare checks the failed proof's token and listener even on a
+		// scheduled probe. A restored token still needs a fresh proof.
+		cfg.RecheckPeer = connect
+	}
 	return reconnect.RunWithConfig(ctx, stdin, stdout, connect, cfg, logger.With("component", toolName+".reconnect"))
 }
 

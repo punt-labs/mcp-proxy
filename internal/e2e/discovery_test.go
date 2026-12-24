@@ -34,7 +34,7 @@ hooks="disabled"
 `
 
 func TestDiscoveryAuthorizationRecoversAfterRotation(t *testing.T) {
-	for _, reason := range []string{"forbidden", "wrong-peer", "wrong-peer-pinned", "restored-grant"} {
+	for _, reason := range []string{"forbidden", "wrong-peer", "wrong-peer-pinned", "restored-grant", "rollback-after-mismatch"} {
 		t.Run(reason, func(t *testing.T) { checkDiscoveryRotation(t, reason) })
 	}
 }
@@ -45,6 +45,7 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 	defer d.Close()
 	var attempts atomic.Int32
 	var first time.Time
+	var mismatch time.Time
 	var client string
 	var mu sync.Mutex
 	const nonce = "00000000000000000000000000000001"
@@ -64,6 +65,12 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 				}
 			} else if reason == "restored-grant" {
 				assert.GreaterOrEqual(t, time.Since(first), 6*time.Second)
+			} else if reason == "rollback-after-mismatch" {
+				if attempts.Load() == 2 {
+					mismatch = time.Now()
+				} else {
+					assert.GreaterOrEqual(t, time.Since(mismatch), 5*time.Second)
+				}
 			}
 			var fields map[string]string
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields))
@@ -94,7 +101,7 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "listener"), []byte(u.Port()), 0o600))
 	key := filepath.Join(dir, "secret")
 	initial := strings.Repeat("z", 43)
-	if reason == "restored-grant" {
+	if reason == "restored-grant" || reason == "rollback-after-mismatch" {
 		initial = fixtureToken
 	}
 	require.NoError(t, os.WriteFile(key, []byte(initial), 0o600))
@@ -118,6 +125,16 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 		assert.Contains(t, diagnostics.String(), "identity mismatch")
 		return
 	}
+	wantAttempts, wantNotices := 2, 1
+	if reason == "rollback-after-mismatch" {
+		// The first token was denied; a replacement cannot prove the daemon.
+		// Restoring the first token must permit a scheduled proof, never an
+		// immediate retry or a permanent wait for another rotation.
+		require.NoError(t, os.WriteFile(key, []byte(strings.Repeat("z", 43)), 0o600))
+		require.True(t, waitForLines(diagnostics, 2, 3*time.Second))
+		require.Contains(t, diagnostics.String(), "identity mismatch")
+		wantAttempts, wantNotices = 3, 2
+	}
 	if reason != "restored-grant" {
 		require.NoError(t, os.WriteFile(key, []byte(fixtureToken), 0o600))
 	}
@@ -127,8 +144,9 @@ func checkDiscoveryRotation(t *testing.T, reason string) {
 	require.True(t, waitForLines(out, 2, time.Second))
 	assert.Contains(t, out.String(), `"id":2`)
 	assert.Len(t, d.Received(), 1)
-	assert.EqualValues(t, 2, attempts.Load())
-	assert.Equal(t, 1, strings.Count(diagnostics.String(), "action required"))
+	assert.EqualValues(t, wantAttempts, attempts.Load())
+	assert.Equal(t, wantNotices, strings.Count(diagnostics.String(), "action required"))
+	assert.NotContains(t, diagnostics.String(), "restart")
 	assert.NotContains(t, diagnostics.String(), fixtureToken)
 }
 

@@ -1,12 +1,32 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/punt-labs/mcp-proxy/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRotationHistoryBoundAndRecovery(t *testing.T) {
+	profile := func(i int) config.Profile {
+		return config.Profile{URL: "ws://127.0.0.1/mcp", Headers: map[string]string{"Authorization": fmt.Sprintf("Bearer token-%d", i)}}
+	}
+	initial := profile(0)
+	p := proxyCredentials{name: "daemon", url: initial.URL, profile: initial, headers: initial.Headers}
+	for i := range maxRotationKeys + 2 {
+		require.True(t, p.suspend())
+		require.NoError(t, p.replace(profile(i+1), false))
+	}
+	assert.Len(t, p.denied, maxRotationKeys)
+	assert.ErrorIs(t, p.replace(initial, true), errUnchanged)
+	assert.NoError(t, p.replace(initial, false))
+	p.restored()
+	assert.Empty(t, p.denied)
+	require.True(t, p.suspend())
+	assert.NoError(t, p.replace(profile(1), true), "earlier suspension must not block a fresh rotation")
+}
 
 func TestCredentialsSeparateRotationFromSlowProbe(t *testing.T) {
 	const url = "ws://127.0.0.1:18000/mcp"

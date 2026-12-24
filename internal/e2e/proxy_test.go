@@ -277,9 +277,13 @@ func TestProxy_E2E_AuthorizationDeniedSuspendsReconnect(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			cmd := runtimeCommand(t, ctx, bin, "--request-timeout", "900ms", "ws"+strings.TrimPrefix(server.URL, "http"))
+			endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
+			cmd := runtimeCommand(t, ctx, bin, "--request-timeout", "900ms", endpoint)
+			if status == http.StatusForbidden {
+				cmd = profileCmd(t, endpoint, strings.Replace(staticWS, `auth="none"`, `auth="bearer"`, 1)+`harness="none"`, "--request-timeout", "900ms")
+			}
 			cmd.Env = append(cmd.Env, "MCP_PROXY_TOKEN=private-marker")
 			out, diagnostics := &testutil.SafeBuffer{}, &testutil.SafeBuffer{}
 			cmd.Stdout, cmd.Stderr = out, diagnostics

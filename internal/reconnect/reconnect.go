@@ -40,6 +40,10 @@ type Config struct {
 	// OnDenied returns an optional fast dialer that may contact the server
 	// only after local rotation. The normal dialer probes on a slower schedule.
 	OnDenied func() DialFunc
+	// RecheckPeer is a guarded slow probe for private listeners. It must
+	// require changed local identity evidence before contacting a mismatched
+	// peer. Never fall back to the ordinary dialer after a failed proof.
+	RecheckPeer DialFunc
 	// OnRestored clears rotation history after the connection is usable.
 	OnRestored func()
 	// InheritedToken means the effective bearer comes from the environment.
@@ -272,9 +276,10 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		canProbe := h.suspended && (!h.peerMismatch || cfg.RecheckPeer != nil)
 		if attempt > 0 {
 			wait := nextBackoff(attempt - 1)
-			if h.suspended && !h.peerMismatch {
+			if canProbe {
 				if until := time.Until(nextProbe); rotated == nil || until < wait {
 					wait = until
 				}
@@ -299,8 +304,10 @@ func RunWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, dial 
 		activeDial := dial
 		// A failed peer proof is not an access denial. Only fresh local
 		// discovery may select another candidate, which must still prove itself.
-		probe := h.suspended && !h.peerMismatch && !time.Now().Before(nextProbe)
-		if h.suspended && !probe {
+		probe := canProbe && !time.Now().Before(nextProbe)
+		if probe && h.peerMismatch {
+			activeDial = cfg.RecheckPeer
+		} else if h.suspended && !probe {
 			if rotated == nil {
 				attempt = min(attempt+1, len(backoffSteps))
 				continue
