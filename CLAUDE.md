@@ -96,12 +96,15 @@ Every non-trivial code change goes through an ethos mission. The leader (Claude)
 | `document` | 6 | Doc-only change with review |
 | `accept`   | 3 | Check a story's acceptance criteria once all its tasks are merged |
 
-For mcp-proxy, `design` then `build` is the default for anything touching CLI surface, transport, session identity, or reconnect. When a settled `DES-###` entry already fixes the target, start at `build`. Use `build` alone for surgical fixes inside a single package where the write set is obvious. `build` has no separate test or document stage, so name the tests and affected documents in `target`.
+For mcp-proxy, `design` then `build` is the default for anything touching CLI surface, transport, session identity, or reconnect. Start at `build` only when a merged `DES-###` entry already specifies this exact change; an older entry on the same topic does not count. A change to the Z spec, bridge invariants, wire format or session-identity contract always runs `design` first. Use `build` alone for surgical fixes inside a single package where the write set is obvious. `build` has no separate test or document stage, and neither does `diagnose`, so name the tests and affected documents in `target`, separated by commas.
+
+`--worker` applies to every stage. Override `review` (in `design` and `conceive`, `critique`) so no one reviews their own work, and give `decide` to `claude`, who puts the question to the operator:
 
 ```bash
 ethos pipeline start build --leader claude --worker bwk --evaluator rop \
+  --stage-worker review=rop --stage-evaluator review=bwk \
   --ticket PL-<n> --budget-minutes 60 --context "<files to read, rules>" \
-  --var feature=<slug> --var target=<path>          # add --dry-run to preview
+  --var feature=<slug> --var target=<path>          # add --dry-run to check it
 ```
 
 **Dispatch is two operations, never one.** `ethos mission create` writes the contract; a separate `Agent(subagent_type=<worker>, run_in_background=true)` spawns the worker. Skipping the Agent call leaves the contract orphaned — nothing happens.
