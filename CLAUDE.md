@@ -79,26 +79,35 @@ mcp-proxy is a Go static binary that sits on the trust boundary between Claude C
 | Race-condition / concurrency review (`-race`) | `bwk` | `djb` |
 | Integration with a downstream daemon (its wire contract, session-key handling, hook endpoint) | `bwk` | the owning daemon's language specialist (`rmh` for Python daemons, `mdm` for Go, etc.) |
 
-Note: `bwk` (Kernighan) covers Go implementation; `rop` (Pike) and `mdm` (McIlroy) cover CLI/Unix surface and pipe correctness. For pure-Go internals, prefer `bwk` worker / `rop` evaluator. Use the `quick` pipeline for surgical bridge fixes; `standard` for any change touching the wire format or session-identity contract.
+Note: `bwk` (Kernighan) covers Go implementation; `rop` (Pike) and `mdm` (McIlroy) cover CLI/Unix surface and pipe correctness. For pure-Go internals, prefer `bwk` worker / `rop` evaluator. Use the `build` pipeline for surgical bridge fixes; `design`, then `build`, for any change touching the wire format or session-identity contract.
 
 ### Mission Workflow
 
 Every non-trivial code change goes through an ethos mission. The leader (Claude) writes contracts, dispatches workers, reviews, and closes; the leader **does not write code** in the write set. Direct-authored files are limited to `CLAUDE.md`, `DESIGN.md`, `README.md`, `CHANGELOG.md`, memory files, and mission-contract YAMLs.
 
-**Pipelines** (list via `ethos mission pipeline list`):
+**Pipelines** (list with the `pipeline` MCP tool, or `ethos pipeline list`; `ethos pipeline show <name>` prints the stages):
 
 | Pipeline | Stages | Use |
 |----------|--------|-----|
-| `quick`    | 2 | Single-module bugfix, well-understood change |
-| `standard` | 5 | Feature or refactor: design → implement → test → review → document |
-| `formal`   | 7 | Anything touching the Z spec or bridge invariants |
-| `coe`      | 5 | Cause-of-error investigation for a recurring bug or incident |
-| `coverage` | 3 | Targeted test-coverage improvement |
-| `full`     | 9 | Complete lifecycle including product validation and retrospective |
-| `product`  | 6 | New user-visible feature with Working Backwards up front |
-| `docs`     | 2 | Doc-only change with review |
+| `build`    | 7 | What to change is known, from a single-module bugfix to targeted test coverage: open → implement → review → fix → demo → pr → land |
+| `design`   | 6 | How it should work is undecided, or the change touches the Z spec or bridge invariants: design → critique → decide → revise → land → tracker. Follow it with `build` |
+| `diagnose` | 8 | Recurring bug, incident, or any bug whose cause is unknown |
+| `conceive` | 7 | New user-visible feature with Working Backwards up front. Follow it with `design` or `build` |
+| `document` | 6 | Doc-only change with review |
+| `accept`   | 3 | Check a story's acceptance criteria once all its tasks are merged |
 
-For mcp-proxy, `standard` is the default for anything touching CLI surface, transport, session identity, or reconnect. `quick` for surgical fixes inside a single package where the write set is obvious.
+For mcp-proxy, `design` then `build` is the default for anything touching CLI surface, transport, session identity, or reconnect. Start at `build` only when a merged `DES-###` entry already specifies this exact change; an older entry on the same topic does not count. A change to the Z spec, bridge invariants, wire format or session-identity contract always runs `design` first. Use `build` alone for surgical fixes inside a single package where the write set is obvious. `build` has no separate test or document stage, and neither does `diagnose`, so name the tests and affected documents in `target`, separated by commas.
+
+`--worker` applies to every stage. Give the leader's stages to `claude`: `open`, `demo`, `pr` and `land` in `build` and `diagnose`; `open`, `pr` and `land` in `document`; `decide`, `land` and `tracker` in `design` and `conceive`. In `decide`, `claude` puts the question to the operator. Override `review` (in `design` and `conceive`, `critique`) so no one reviews their own work:
+
+```bash
+ethos pipeline start build --leader claude --worker bwk --evaluator rop \
+  --stage-worker open=claude --stage-worker demo=claude \
+  --stage-worker pr=claude --stage-worker land=claude \
+  --stage-worker review=rop --stage-evaluator review=bwk \
+  --ticket PL-<n> --budget-minutes 60 --context "<files to read, rules>" \
+  --var feature=<slug> --var target=<path>          # add --dry-run to check it
+```
 
 **Dispatch is two operations, never one.** `ethos mission create` writes the contract; a separate `Agent(subagent_type=<worker>, run_in_background=true)` spawns the worker. Skipping the Agent call leaves the contract orphaned — nothing happens.
 
