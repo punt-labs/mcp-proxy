@@ -98,10 +98,12 @@ Every non-trivial code change goes through an ethos mission. The leader (Claude)
 
 For mcp-proxy, `design` then `build` is the default for anything touching CLI surface, transport, session identity, or reconnect. Start at `build` only when a merged `DES-###` entry already specifies this exact change; an older entry on the same topic does not count. A change to the Z spec, bridge invariants, wire format or session-identity contract always runs `design` first. Use `build` alone for surgical fixes inside a single package where the write set is obvious. `build` has no separate test or document stage, and neither does `diagnose`, so name the tests and affected documents in `target`, separated by commas.
 
-`--worker` applies to every stage. Override `review` (in `design` and `conceive`, `critique`) so no one reviews their own work, and give `decide` to `claude`, who puts the question to the operator:
+`--worker` applies to every stage. Give the leader's stages to `claude`: `open`, `demo`, `pr` and `land` in `build` and `diagnose`; `open`, `pr` and `land` in `document`; `decide`, `land` and `tracker` in `design` and `conceive`. In `decide`, `claude` puts the question to the operator. Override `review` (in `design` and `conceive`, `critique`) so no one reviews their own work:
 
 ```bash
 ethos pipeline start build --leader claude --worker bwk --evaluator rop \
+  --stage-worker open=claude --stage-worker demo=claude \
+  --stage-worker pr=claude --stage-worker land=claude \
   --stage-worker review=rop --stage-evaluator review=bwk \
   --ticket PL-<n> --budget-minutes 60 --context "<files to read, rules>" \
   --var feature=<slug> --var target=<path>          # add --dry-run to check it
